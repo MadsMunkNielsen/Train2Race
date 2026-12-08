@@ -1,0 +1,125 @@
+import type { ActivityLap, CompletedActivity, Sport } from '../types.js';
+
+// Converts Garmin Activity API push payloads (activity summaries and
+// activity details) into the app's CompletedActivity shape.
+
+export interface GarminActivitySummary {
+  userId: string;
+  summaryId?: string;
+  activityId?: number | string;
+  activityName?: string;
+  activityType?: string;
+  startTimeInSeconds: number;
+  startTimeOffsetInSeconds?: number;
+  durationInSeconds: number;
+  distanceInMeters?: number;
+  averageHeartRateInBeatsPerMinute?: number;
+  maxHeartRateInBeatsPerMinute?: number;
+}
+
+export interface GarminSample {
+  startTimeInSeconds: number;
+  totalDistanceInMeters?: number;
+  heartRate?: number;
+  timerDurationInSeconds?: number;
+}
+
+export interface GarminActivityDetails {
+  userId: string;
+  summaryId?: string;
+  activityId?: number | string;
+  summary: Omit<GarminActivitySummary, 'userId'>;
+  samples?: GarminSample[];
+  laps?: { startTimeInSeconds: number }[];
+}
+
+export function isRun(activityType?: string): boolean {
+  return sportOf(activityType) === 'run';
+}
+
+/** Garmin activity types we sync: running, cycling (road, indoor, virtual...) and swimming (pool, open water). */
+export function sportOf(activityType?: string): Sport | undefined {
+  if (!activityType) return undefined;
+  if (/RUN/i.test(activityType)) return 'run';
+  if (/CYCL|BIK|RIDE/i.test(activityType)) return 'bike';
+  if (/SWIM/i.test(activityType)) return 'swim';
+  return undefined;
+}
+
+/** Garmin gives UTC epoch + offset; the app wants the runner's local date. */
+function localParts(startUtc: number, offset = 0) {
+  const iso = new Date((startUtc + offset) * 1000).toISOString(); // shifted to local, Z is meaningless
+  return { date: iso.slice(0, 10), startTime: iso.slice(0, 19) };
+}
+
+function idOf(x: { activityId?: number | string; summaryId?: string }, s: { startTimeInSeconds: number }): string {
+  return `garmin-${x.activityId ?? x.summaryId ?? s.startTimeInSeconds}`;
+}
+
+export function fromSummary(s: GarminActivitySummary): CompletedActivity {
+  const { date, startTime } = localParts(s.startTimeInSeconds, s.startTimeOffsetInSeconds);
+  return {
+    id: idOf(s, s),
+    source: 'garmin',
+    sport: sportOf(s.activityType),
+    name: s.activityName,
+    startTime,
+    date,
+    distanceM: Math.round(s.distanceInMeters ?? 0),
+    durationS: Math.round(s.durationInSeconds),
+    avgHr: s.averageHeartRateInBeatsPerMinute,
+    maxHr: s.maxHeartRateInBeatsPerMinute,
+  };
+}
+
+/** Value of the last sample at or before time t. */
+function sampleAt(samples: GarminSample[], t: number): GarminSample | undefined {
+  let found: GarminSample | undefined;
+  for (const s of samples) {
+    if (s.startTimeInSeconds <= t) found = s;
+    else break;
+  }
+  return found;
+}
+
+/**
+ * Activity details carry lap start times and per-second samples. A lap's
+ * distance and moving time are the difference of the cumulative sample values
+ * at its boundaries. When a structured workout was run on the watch, each
+ * workout step produces one lap.
+ */
+export function lapsFromDetails(d: GarminActivityDetails): ActivityLap[] | undefined {
+  const samples = [...(d.samples ?? [])].sort((a, b) => a.startTimeInSeconds - b.startTimeInSeconds);
+  const laps = [...(d.laps ?? [])].sort((a, b) => a.startTimeInSeconds - b.startTimeInSeconds);
+  if (laps.length < 2 || samples.length < 2) return undefined;
+  const end = samples[samples.length - 1].startTimeInSeconds;
+  const out: ActivityLap[] = [];
+  for (let i = 0; i < laps.length; i++) {
+    const t0 = laps[i].startTimeInSeconds;
+    const t1 = i + 1 < laps.length ? laps[i + 1].startTimeInSeconds : end;
+    const a = sampleAt(samples, t0) ?? samples[0];
+    const b = sampleAt(samples, t1) ?? samples[samples.length - 1];
+    const dist = (b.totalDistanceInMeters ?? 0) - (a.totalDistanceInMeters ?? 0);
+    const timer =
+      a.timerDurationInSeconds !== undefined && b.timerDurationInSeconds !== undefined
+        ? b.timerDurationInSeconds - a.timerDurationInSeconds
+        : t1 - t0;
+    const hrs = samples
+      .filter((s) => s.startTimeInSeconds >= t0 && s.startTimeInSeconds < t1 && s.heartRate)
+      .map((s) => s.heartRate!);
+    out.push({
+      distanceM: Math.max(0, Math.round(dist)),
+      durationS: Math.max(0, Math.round(timer)),
+      avgHr: hrs.length ? Math.round(hrs.reduce((x, y) => x + y, 0) / hrs.length) : undefined,
+    });
+  }
+  // Drop a trailing stub lap (watch stopped a few seconds after the last step).
+  if (out.length > 1 && out[out.length - 1].durationS < 5) out.pop();
+  return out;
+}
+
+export function fromDetails(d: GarminActivityDetails): CompletedActivity {
+  const base = fromSummary({ ...d.summary, userId: d.userId, activityId: d.activityId ?? d.summary.activityId, summaryId: d.summaryId });
+  const laps = lapsFromDetails(d);
+  return laps ? { ...base, laps } : base;
+}

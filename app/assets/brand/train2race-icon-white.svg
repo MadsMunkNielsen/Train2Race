@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="TRAIN2RACE app icon, white">
+  <defs>
+    <linearGradient id="bar1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4ADE80"/>
+      <stop offset="1" stop-color="#16A34A"/>
+    </linearGradient>
+    <linearGradient id="bar2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FB923C"/>
+      <stop offset="1" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="bar3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F87171"/>
+      <stop offset="1" stop-color="#DC2626"/>
+    </linearGradient>
+    <linearGradient id="bar4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#A78BFA"/>
+      <stop offset="1" stop-color="#7C3AED"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" rx="44" fill="#FFFFFF"/>
+  <g transform="translate(-14 0)">
+    <rect x="58" y="110" width="22" height="40" rx="6" fill="url(#bar1)"/>
+    <rect x="90" y="88" width="22" height="62" rx="6" fill="url(#bar2)"/>
+    <rect x="122" y="66" width="22" height="84" rx="6" fill="url(#bar3)"/>
+    <rect x="154" y="44" width="22" height="106" rx="6" fill="url(#bar4)"/>
+  </g>
+</svg>

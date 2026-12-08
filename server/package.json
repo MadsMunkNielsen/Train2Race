@@ -1,0 +1,34 @@
+{
+  "name": "runplan-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RunPlan backend: Sign in with Apple, Postgres, Garmin and COROS sign-in, workout push and activity sync",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "coros:schema": "tsx scripts/corosSchema.ts",
+    "db:import-json": "tsx scripts/importJson.ts",
+    "test:postgres": "vitest run --no-file-parallelism"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.2",
+    "express": "^5.3.0",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8.23.1",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
