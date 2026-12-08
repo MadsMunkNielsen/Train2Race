@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { SuggestionCard } from '@/components/SuggestionCard';
 import { TabHeader } from '@/components/TabHeader';
 import { GUIDE_ORDER, TRI_GUIDE_ORDER } from '@/content/guides';
-import { Card, Divider, Grad, Icon, Metric, Section, TypeBadge, Txt, tick } from '@/components/ui';
+import { Button, Card, Divider, Grad, Icon, Metric, Section, TypeBadge, Txt, tick } from '@/components/ui';
 import { WatchBadge, WeekStrip, WorkoutRow, headline } from '@/components/workout';
 import { amountOf, amountText, isTriPlan } from '@/components/measure';
 import {
@@ -69,7 +69,7 @@ export default function TodayScreen() {
           ) : undefined
         }
       >
-        <RaceCard view={view} weekNo={week?.week} />
+        {plan.profile.own ? null : <RaceCard view={view} weekNo={week?.week} />}
 
         {pending.map((s) => (
           <SuggestionCard
@@ -100,7 +100,8 @@ export default function TodayScreen() {
           right={
             week ? (
               <Txt v="small">
-                Week {week.week} · {PHASE_LABEL[week.phase]} · {amountText(plan, weekKm)}
+                Week {week.week}
+                {plan.profile.own ? '' : ` · ${PHASE_LABEL[week.phase]}`} · {amountText(plan, weekKm)}
               </Txt>
             ) : undefined
           }
@@ -135,12 +136,14 @@ export default function TodayScreen() {
           </Section>
         ) : null}
 
+        {plan.profile.own ? null : (
         <Section title="Workout guides">
           <Txt v="small" style={{ marginTop: -S.sm, marginBottom: S.md }}>
             What each session is and how to run it, with a walkthrough.
           </Txt>
           <GuideGrid order={isTriPlan(plan) ? TRI_GUIDE_ORDER : GUIDE_ORDER} onOpen={(t) => router.push(`/guide/${t}`)} />
         </Section>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -214,6 +217,7 @@ function TodayHero({
   onOpen: (w: PlannedWorkout) => void;
 }) {
   const watchState = useWatchSyncState(workout);
+  const router = useRouter();
   const { plan, today } = view;
 
   if (today < plan.startDate) {
@@ -249,9 +253,12 @@ function TodayHero({
             <Txt v="h1" style={{ fontSize: 34, lineHeight: 36 }}>
               Rest day
             </Txt>
-            <Txt v="small">No run planned today</Txt>
+            <Txt v="small">{plan.profile.own ? 'Nothing planned today' : 'No run planned today'}</Txt>
           </View>
         </View>
+        {today < plan.raceDate || plan.profile.own ? (
+          <Button title="Add a session" icon="plus" variant="secondary" onPress={() => router.push(`/build?date=${today}`)} style={{ marginTop: S.lg }} />
+        ) : null}
         {next ? (
           <Pressable onPress={() => onOpen(next)} style={styles.next}>
             <TypeBadge type={next.type} size={40} />

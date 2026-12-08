@@ -41,7 +41,8 @@ import { estimateMaxHr } from '../heartRate';
 import { formatGain } from '../format';
 import { canEase, fewerReps } from '../ease';
 import { hasRun, speedKmh, sportKm, treadmillVersion } from '../treadmill';
-import { withEased } from '../planGenerator';
+import { validateProfile, withEased } from '../planGenerator';
+import { copySessions, namedTargets, ownSports, ownTargets, templates } from '../custom';
 
 const baseProfile: UserProfile = {
   goal: 'half',
@@ -674,6 +675,22 @@ describe('Ironman plans', () => {
       swimPace: 115,
     },
   });
+  it('builds a plan of up to a year, growing over the whole year', () => {
+    // Race 55 weeks away: training starts 52 weeks before it.
+    const p = generatePlan(triProfile('im', '2027-12-26'), { createdAt: 'fixed' });
+    expect(p.weeks).toHaveLength(52);
+    expect(p.startDate).toBe('2026-12-28');
+    const phaseWeeks = (ph: string) => p.weeks.filter((w) => w.phase === ph).length;
+    expect(phaseWeeks('peak')).toBe(8);
+    expect(phaseWeeks('build')).toBe(12);
+    expect(phaseWeeks('base')).toBe(29);
+    // The biggest week comes late (not in base), and three months in is still well below it.
+    const hours = p.weeks.map((w) => w.hours ?? 0);
+    const top = Math.max(...hours);
+    expect(p.weeks[hours.indexOf(top)].phase).not.toBe('base');
+    expect(hours[12]).toBeLessThan(top * 0.8);
+  });
+
   const half = generatePlan(triProfile('im703', '2027-04-25'), { createdAt: 'fixed' });
   const full = generatePlan(triProfile('im', '2027-06-27'), { createdAt: 'fixed' });
   const sportOfType = (t: string) => (t === 'swim' ? 'swim' : t === 'bike' || t === 'brick' ? 'bike' : 'run');
@@ -1001,5 +1018,135 @@ describe('race time estimates', () => {
     expect(formatGain(31)).toBe('-31s');
     expect(formatGain(3900)).toBe('-1h 5m');
     expect(formatGain(0.4)).toBe('Same');
+  });
+});
+
+describe('bike workouts in running plans', () => {
+  const withRides = (perWeek: number, ftp?: number) =>
+    generatePlan({ ...baseProfile, crossRides: { perWeek, rideSpeed: 25, weeklyKm: 80, longestKm: 60, ...(ftp && { ftp }) } }, { createdAt: 'fixed' });
+  const plain = generatePlan(baseProfile, { createdAt: 'fixed' });
+  const plainById = new Map(plain.workouts.map((w) => [w.id, w]));
+
+  it('swaps easy runs for rides and keeps the hard sessions and long runs', () => {
+    const p = withRides(1, 220);
+    const rides = p.workouts.filter((w) => w.type === 'bike');
+    expect(rides.length).toBeGreaterThan(8);
+    for (const r of rides) expect(plainById.get(r.id)?.type).toBe('easy');
+    for (const w of plain.workouts.filter((x) => x.isKey || x.type === 'long')) {
+      expect(p.workouts.find((x) => x.id === w.id)?.type).toBe(w.type);
+    }
+    for (const wk of p.weeks) expect(rides.filter((r) => r.week === wk.week).length).toBeLessThanOrEqual(1);
+    // The race week (the six days before the race) stays all running.
+    expect(rides.every((r) => diffDays(r.date, p.raceDate) > 6)).toBe(true);
+    // About a quarter longer than the easy run it replaces (strides, when the run had them, are not
+    // replaced), in whole km, at endurance watts (68 % of 220 W).
+    for (const r of rides) {
+      const run = plainById.get(r.id)!;
+      if (!run.subtitle.includes('strides')) {
+        expect(r.durationMin / run.durationMin).toBeGreaterThan(1.1);
+        expect(r.durationMin / run.durationMin).toBeLessThan(1.4);
+      }
+      expect(flattenBlocks(r.blocks)[0].power?.target).toBe(150);
+    }
+    // Weekly km count running only.
+    for (const wk of p.weeks) {
+      const runKm = p.workouts.filter((w) => w.week === wk.week && w.type !== 'bike').reduce((s, w) => s + w.distanceKm, 0);
+      expect(wk.targetKm).toBe(Math.round(runKm));
+    }
+  });
+
+  it('swaps up to two a week, and rides by feel without an FTP', () => {
+    const p = withRides(2);
+    const rides = p.workouts.filter((w) => w.type === 'bike');
+    expect(Math.max(...p.weeks.map((wk) => rides.filter((r) => r.week === wk.week).length))).toBe(2);
+    expect(flattenBlocks(rides[0].blocks)[0].power).toBeUndefined();
+    expect(rides[0].subtitle).toMatch(/easy effort/);
+  });
+
+  it('builds rides up from what a new rider does now', () => {
+    // No riding yet: rides start at 11 km (10 km + 10 %) and grow at most 10 % every two weeks.
+    const p = generatePlan({ ...baseProfile, crossRides: { perWeek: 2, rideSpeed: 25, weeklyKm: 0, longestKm: 0 } }, { createdAt: 'fixed' });
+    const rides = p.workouts.filter((w) => w.type === 'bike');
+    expect(rides[0].distanceKm).toBe(11);
+    for (const r of rides) {
+      expect(r.distanceKm).toBeLessThanOrEqual(growthCap(0, 10, baseProfile.startDate, r.date, 14));
+      // Two rides in a week share the weekly cap (20 km + 10 % per two weeks).
+      const sameWeek = rides.filter((x) => x.week === r.week);
+      const total = sameWeek.reduce((s, x) => s + x.distanceKm, 0);
+      expect(total).toBeLessThanOrEqual(growthCap(0, 10 * sameWeek.length, baseProfile.startDate, r.date, 14));
+    }
+    expect(Math.max(...rides.map((r) => r.distanceKm))).toBeGreaterThan(14);
+  });
+
+  it('checks the ride settings', () => {
+    const ok = { perWeek: 1, rideSpeed: 25, weeklyKm: 0, longestKm: 0 };
+    expect(validateProfile({ ...baseProfile, crossRides: ok })).toEqual([]);
+    expect(validateProfile({ ...baseProfile, crossRides: { perWeek: 3, rideSpeed: 5, ftp: 20, weeklyKm: NaN, longestKm: 0 } })).toHaveLength(4);
+  });
+});
+
+describe('own programs', () => {
+  const own = (raceResults = baseProfile.raceResults, ftp?: number): UserProfile => ({
+    ...baseProfile,
+    raceResults,
+    startDate: '2026-12-08',
+    own: { bike: true, ...(ftp && { ftp }) },
+  });
+
+  it('offers named targets only when the fitness is known', () => {
+    const t = ownTargets(own());
+    expect(namedTargets('run', t).find((n) => n.zone === 'threshold')!.value).toBe(paceRangeForZone('threshold', t.vdot!)!.target);
+    expect(namedTargets('bike', t)).toEqual([]); // no FTP
+    expect(namedTargets('bike', ownTargets(own(undefined, 250))).find((n) => n.zone === 'pEndurance')!.value).toBe(170);
+    // No race time: run templates are by feel.
+    const feel = templates('run', ownTargets(own([])));
+    expect(flattenBlocks(feel.find((x) => x.key === 'tempo')!.main)[0].pace).toBeUndefined();
+    expect(ownSports(own())).toEqual(['run', 'bike']);
+  });
+
+  it('makes a plan from the built sessions', () => {
+    const t = ownTargets(own());
+    const tpl = templates('run', t);
+    const ride = templates('bike', t)[0];
+    const intervals = tpl.find((x) => x.key === 'intervals')!;
+    const sessions = [
+      { id: 'a', date: '2026-12-09', type: intervals.type, title: intervals.title, blocks: [intervals.warmup!, ...intervals.main, intervals.cooldown!] },
+      { id: 'b', date: '2026-12-09', type: ride.type, title: ride.title, blocks: ride.main },
+      { id: 'c', date: '2027-01-20', type: 'easy' as const, title: 'Easy run', blocks: tpl[0].main },
+    ];
+    const p = generatePlan(own(), { createdAt: 'fixed', custom: sessions });
+    expect(p.startDate).toBe('2026-12-07');
+    // Weeks run to four weeks after the week of the last session.
+    expect(p.weeks.at(-1)!.startDate).toBe('2027-02-15');
+    const [a, b] = p.workouts;
+    expect([a.slot, b.slot]).toEqual(['am', 'pm']);
+    expect(a.subtitle).toBe('6 × 800 m');
+    expect(p.weeks[0].targetKm).toBe(Math.round(a.distanceKm)); // the ride is not running km
+    // Easing a session keeps the built sessions.
+    const eased = withEased(p, 'a', true);
+    expect(eased.workouts).toHaveLength(3);
+    expect(eased.workouts[0].eased).toBeDefined();
+    // Copies get new ids on new dates.
+    const copies = copySessions([sessions[2]], 7);
+    expect(copies[0].date).toBe('2027-01-27');
+    expect(copies[0].id).not.toBe('c');
+  });
+});
+
+describe('extra sessions on a generated plan', () => {
+  it('adds them, as the evening session on a planned day, and keeps them through rebuilds', () => {
+    const plain = generatePlan(baseProfile, { createdAt: 'fixed' });
+    const run = plain.workouts.find((w) => w.type === 'easy')!;
+    const easy = templates('run', ownTargets(baseProfile))[0];
+    const extra = (id: string, date: string) => ({ id, date, type: easy.type, title: 'Extra easy run', blocks: easy.main });
+    // On a planned day (becomes PM), and a third session on that day is dropped.
+    const p = generatePlan(baseProfile, { createdAt: 'fixed', custom: [extra('x1', run.date), extra('x2', run.date)] });
+    const day = p.workouts.filter((w) => w.date === run.date);
+    expect(day.map((w) => [w.id, w.slot])).toEqual([[run.id, 'am'], ['x1', 'pm']]);
+    expect(p.workouts).toHaveLength(plain.workouts.length + 1);
+    // Rebuilds (easing a session) keep the extra.
+    expect(withEased(p, run.id, true).workouts.some((w) => w.id === 'x1')).toBe(true);
+    // Rides can be added to a running plan with rides; Ironman plans offer every sport.
+    expect(ownSports({ ...baseProfile, crossRides: { perWeek: 1, rideSpeed: 25, weeklyKm: 0, longestKm: 0 } })).toEqual(['run', 'bike']);
   });
 });

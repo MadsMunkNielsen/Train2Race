@@ -9,7 +9,9 @@ import {
   computeSuggestions,
   diffDays,
   generatePlan,
+  copySessions,
   matchActivities,
+  simulateActivity, // PREVIEW (temporary)
   todayISO,
   withMoves,
   withEased,
@@ -17,6 +19,7 @@ import {
 } from '@/engine';
 import type { WatchProvider } from '@/services/watch/types';
 import type {
+  CustomSession,
   CompletedActivity,
   ISODate,
   PlanAdjustment,
@@ -65,6 +68,8 @@ interface PlanInput {
   createdAt: string;
   /** Sessions made easier ("Not feeling 100% today"). */
   eased?: string[];
+  /** Own programs: the sessions the athlete built. */
+  custom?: CustomSession[];
 }
 
 interface AppState {
@@ -98,11 +103,26 @@ interface AppState {
   setWatch(patch: Partial<WatchState>): void;
   setSyncRecord(workoutId: string, rec: SyncRecord | undefined): void;
   loadDemo(profile: UserProfile, activities: CompletedActivity[]): void;
+  /** Own programs: add or change a session. */
+  saveSession(session: CustomSession): void;
+  deleteSession(id: string): void;
+  /** Copies of a session on other dates (copy to a day; repeat weekly). */
+  copySession(id: string, dates: ISODate[]): void;
+  /** Copies every session of one week into another (copy last week). */
+  copyWeek(fromMonday: ISODate, toMonday: ISODate): void;
 }
 
 const DEFAULT_SERVER = '';
 
 export type Appearance = 'system' | 'light' | 'dark';
+
+/** Own programs: stores the built sessions and rebuilds the plan from them. */
+function setCustom(custom: CustomSession[]) {
+  const { planInput } = useAppStore.getState();
+  if (!planInput) return;
+  const next = { ...planInput, custom };
+  useAppStore.setState({ planInput: next, plan: generatePlan(next.profile, next) });
+}
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -121,9 +141,11 @@ export const useAppStore = create<AppState>()(
 
       createPlan(profile) {
         const createdAt = new Date().toISOString();
-        const plan = generatePlan(profile, { createdAt });
+        // Editing an own program's setup keeps the sessions built so far.
+        const custom = profile.own && get().planInput?.profile.own ? get().planInput?.custom ?? [] : profile.own ? [] : undefined;
+        const plan = generatePlan(profile, { createdAt, custom });
         set({
-          planInput: { profile: plan.profile, adjustments: [], moves: {}, createdAt },
+          planInput: { profile: plan.profile, adjustments: [], moves: {}, createdAt, custom },
           plan,
           activities: [],
           skipped: {},
@@ -144,7 +166,7 @@ export const useAppStore = create<AppState>()(
         const { planInput } = get();
         if (!planInput) return;
         const profile = { ...planInput.profile, targets, maxHr: maxHr ?? planInput.profile.maxHr };
-        const plan = generatePlan(profile, { adjustments: planInput.adjustments, moves: planInput.moves, createdAt: planInput.createdAt, eased: planInput.eased });
+        const plan = generatePlan(profile, { ...planInput, custom: planInput.custom });
         set({ plan, planInput: { ...planInput, profile: plan.profile } });
       },
 
@@ -199,7 +221,8 @@ export const useAppStore = create<AppState>()(
         for (const a of acts) byId.set(a.id, a);
         const activities = [...byId.values()].sort((a, b) => a.startTime.localeCompare(b.startTime));
         let suggestions = get().suggestions;
-        if (plan) {
+        // Own programs get no fine-tuning: it works by rebuilding a generated plan.
+        if (plan && !plan.profile.own) {
           const fresh = computeSuggestions({
             plan,
             activities,
@@ -259,6 +282,28 @@ export const useAppStore = create<AppState>()(
         set({ watch: { ...get().watch, records } });
       },
 
+      saveSession(session) {
+        const list = get().planInput?.custom ?? [];
+        setCustom(list.some((x) => x.id === session.id) ? list.map((x) => (x.id === session.id ? session : x)) : [...list, session]);
+      },
+
+      deleteSession(id) {
+        setCustom((get().planInput?.custom ?? []).filter((x) => x.id !== id));
+      },
+
+      copySession(id, dates) {
+        const list = get().planInput?.custom ?? [];
+        const s = list.find((x) => x.id === id);
+        if (!s) return;
+        setCustom([...list, ...dates.flatMap((d) => copySessions([s], diffDays(s.date, d)))]);
+      },
+
+      copyWeek(fromMonday, toMonday) {
+        const list = get().planInput?.custom ?? [];
+        const from = list.filter((x) => x.date >= fromMonday && x.date <= addDays(fromMonday, 6));
+        setCustom([...list, ...copySessions(from, diffDays(fromMonday, toMonday))]);
+      },
+
       loadDemo(profile, activities) {
         const createdAt = new Date().toISOString();
         const plan = generatePlan(profile, { createdAt });
@@ -298,6 +343,7 @@ export const useAppStore = create<AppState>()(
             moves: p.planInput.moves ?? {},
             createdAt: p.planInput.createdAt,
             eased: p.planInput.eased ?? [],
+            custom: p.planInput.custom,
           });
         }
         return merged;
@@ -338,7 +384,27 @@ export function usePlanView(): PlanView | undefined {
   const today = todayISO();
   return useMemo(() => {
     if (!plan) return undefined;
-    const matches = matchActivities(plan.workouts, activities);
+    // PREVIEW (temporary, dev builds only, never saved): a synced Garmin run for the Wed 9 Dec session,
+    // to see the done checkmark and the run card. Remove this block and the import above when done.
+    const previewOf = plan.workouts.find((w) => w.date === '2026-12-09' && w.slot !== 'pm');
+    const preview: CompletedActivity[] =
+      __DEV__ && previewOf
+        ? [
+            {
+              ...simulateActivity(previewOf, plan, { keySlowdown: 0, rand: () => 0.5 }),
+              id: 'preview-run',
+              source: 'garmin',
+              device: 'Forerunner 965',
+              startTime: '2026-12-09T16:50:00',
+              // A lumpy, not-quite-closed loop so the route trace and finish dot show.
+              route: Array.from({ length: 80 }, (_, i): [number, number] => {
+                const t = (i / 79) * 1.85 * Math.PI;
+                return [55.68 + 0.011 * Math.sin(t) + 0.002 * Math.sin(4 * t), 12.57 + 0.016 * Math.cos(t) + 0.003 * Math.cos(3 * t)];
+              }),
+            },
+          ]
+        : [];
+    const matches = matchActivities(plan.workouts, [...activities, ...preview]);
     const byDate = new Map<ISODate, PlannedWorkout[]>();
     for (const w of plan.workouts) byDate.set(w.date, [...(byDate.get(w.date) ?? []), w]);
     return {

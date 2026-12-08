@@ -40,7 +40,7 @@ export function analyzeWorkout(w: PlannedWorkout, act: CompletedActivity): Worko
       if (!lap || lap.distanceM < 30 || lap.durationS <= 0) return;
       const pace = lap.durationS / (lap.distanceM / 1000);
       const dev = s.pace ? paceDeviation(pace, s.pace) : 0;
-      steps.push({ label: s.label, role: s.role, target: s.pace, actualPace: pace, deviation: dev });
+      steps.push({ label: s.label, role: s.role, target: s.pace, actualPace: pace, distanceM: lap.distanceM, deviation: dev });
       if (!s.pace) return;
       if (s.role === 'work' && s.zone !== 'repetition') {
         wSum += dev * lap.durationS;

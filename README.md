@@ -77,7 +77,7 @@ A Runna-style training plan app for iPhone, for running races and now **Ironman 
 - **Walking rests on a timer.** Every rest between reps (intervals, tempo, race pace, ladders, pyramids, drop sets, strides) is a timed walk, for example 1 min after 400 m or 2 min after 800 m. Watches get it as a timed rest step. Fartlek floats stay as running floats, since running through is the point of a fartlek.
 - **Combo intervals:** paired reps such as 1 km into 200 m, 800 m into 400 m, 600 m into 800 m, 1.2 km into 400 m, 400 m into 200 m, 2 km into 400 m, 1 km into 600 m and 1.6 km into 400 m. Each pair has a short walk between the two reps and a longer walk after. Three of every seven interval days are combos, and base-phase speed days alternate a ladder with a short combo.
 - Plan: weeks that are over start folded (tap to open). Every week shows a progress bar with one segment per workout, plus workouts done and km run against planned.
-- Paces are always whole 5 s/km steps, and watches get ±5 s/km around them.
+- Paces are always whole 5 s/km steps, and watches get ±10 s/km around them.
 - In the Plan tab, the AM and PM sessions of a double day are joined by a grey line. On Today, each block of a double day in the week strip opens its own session.
 - Each tab now has the TRAIN2RACE logo (white version) at the top left, the tab name centred and Settings at the top right. This bar stays in place while the page scrolls. Brand files are in `app/assets/brand/`.
 
@@ -152,7 +152,7 @@ Other commands: `npm test` runs the engine tests, `npm run typecheck`, and `npx 
   * Tempo days rotate continuous or split tempo, over/unders (1 km at 10K pace + 1 km at marathon pace), cruise intervals (1.6 km reps) and progression runs (easy → steady → marathon → threshold).
   * Also: easy runs (with 100 m strides), long runs (with steady or race-pace finishes), fartlek, race pace and race-week sharpeners.
   * Session size grows with your level and through the plan, and the hard part is capped as a share of weekly volume.
-* **Paces:** Daniels' equations, checked against the published VDOT tables (for VDOT 50: threshold 4:15 /km, interval 3:55 /km). Each step shows one target pace, rounded to the nearest 5 s/km (4:53 → 4:55). The watch gets that pace ±5 s/km as its target range, which the app does not show. Paces improve gradually across the plan.
+* **Paces:** Daniels' equations, checked against the published VDOT tables (for VDOT 50: threshold 4:15 /km, interval 3:55 /km). Each step shows one target pace, rounded to the nearest 5 s/km (4:53 → 4:55). The watch gets that pace ±10 s/km as its target range, which the app does not show; runs are judged against ±5 s/km. Paces improve gradually across the plan.
 * **Estimated race times:** equivalent times from the current fitness estimate and from the projected race-day fitness. Accepted fine-tuning changes both.
 * **Rearranging:** moves are stored separately (`session → new date`) and reapplied whenever the plan is rebuilt, so they survive fine-tuning. Only sessions from today onward can move, only within their week, and never the race.
 * **Every day** is either a structured run or a rest day.

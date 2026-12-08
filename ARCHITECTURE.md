@@ -44,7 +44,7 @@
   - Below it: "Workouts done/total" and "Distance km run/km planned" (hours for Ironman plans).
 - **Paces**:
   - Every target pace is rounded to the nearest 5 s/km.
-  - Watches get ±5 s/km, and runs are judged against the same band. The app shows only the single target pace.
+  - Watches get ±10 s/km; runs are judged against ±5 s/km. The app shows only the single target pace.
 - **Time trials** (type `timeTrial`, zone `trial`):
   - In every other cutback week, never within 21 days of the race.
   - 3, 5 or 10 km at the estimated race pace +2 % (at least +5 s/km).

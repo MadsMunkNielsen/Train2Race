@@ -53,6 +53,8 @@ import type { BuildCtx, BuiltSession } from './workouts';
 
 export const TRI_MIN_WEEKS: Record<TriDistance, number> = { im703: 8, im: 12 };
 export const TRI_DEFAULT_WEEKS: Record<TriDistance, number> = { im703: 16, im: 24 };
+/** Ironman athletes often start a year out; a race further away starts its plan this many weeks before. */
+export const TRI_MAX_WEEKS = 52;
 /** Run leg used for run paces: half marathon (70.3) or marathon (full). */
 export const TRI_RUN_GOAL: Record<TriDistance, GoalDistance> = { im703: 'half', im: 'marathon' };
 
@@ -216,9 +218,9 @@ export function generateTriPlan(profile: UserProfile, opts: GenerateOptions = {}
   let firstMonday = startOfWeek(profile.startDate);
   let planStart = profile.startDate;
   let N = Math.max(2, weeksUntil(profile.startDate, raceDate));
-  if (N > MAX_WEEKS) {
-    N = MAX_WEEKS;
-    firstMonday = addDays(startOfWeek(raceDate), -7 * (MAX_WEEKS - 1));
+  if (N > TRI_MAX_WEEKS) {
+    N = TRI_MAX_WEEKS;
+    firstMonday = addDays(startOfWeek(raceDate), -7 * (TRI_MAX_WEEKS - 1));
     planStart = firstMonday;
   }
   const raceWindowStart = addDays(raceDate, -6);
@@ -234,7 +236,12 @@ export function generateTriPlan(profile: UserProfile, opts: GenerateOptions = {}
   const cycle = CUTBACK_EVERY[risk];
   const cbf = CUTBACK_FACTOR[risk];
   const riskF = risk === 'high' ? 0.9 : 1;
+  // Plans longer than a running plan can be (up to a year) grow only as fast as they must to reach
+  // the peak by the end of build, instead of reaching it within weeks and holding it for months.
+  const buildEnd = phases.filter((p) => p !== 'peak').length;
+  const growthWeeks = Math.max(1, buildEnd - 1 - Math.floor(buildEnd / cycle));
   const series = (start: number, peak: number) => {
+    const r = N > MAX_WEEKS ? Math.min(ramp, (peak / start) ** (1 / growthWeeks) - 1) : ramp;
     const out: { v: number; cutback: boolean }[] = [];
     let last = start;
     for (let w = 1; w <= T; w++) {
@@ -243,7 +250,7 @@ export function generateTriPlan(profile: UserProfile, opts: GenerateOptions = {}
       if (w === 1) v = start;
       else if (cutback) v = last * cbf;
       else {
-        v = Math.min(peak, last * (1 + ramp));
+        v = Math.min(peak, last * (1 + r));
         last = v;
       }
       out.push({ v, cutback });

@@ -205,6 +205,15 @@ export function enduranceRide(ctx: TriCtx, km: number): BuiltSession {
   };
 }
 
+/** Running plans: an easy ride in place of an easy run. Endurance watts when the FTP is known, otherwise easy by feel. */
+export function crossTrainingRide(km: number, rideSpeed: number, ftp?: number): BuiltSession {
+  const d = Math.max(10, Math.round(km));
+  const w = ftp ? round5(ftp * POWER_SHARE.pEndurance) : undefined;
+  const step: WorkoutStep = { kind: 'step', sport: 'bike', role: 'run', zone: 'pEndurance', label: 'Easy ride', duration: kmDur(d), estPace: 3600 / rideSpeed };
+  if (w) step.power = powerTarget(w);
+  return { type: 'bike', title: 'Easy ride', subtitle: w ? `${d} km at ${w} W` : `${d} km, easy effort`, blocks: [step] };
+}
+
 type RideKind = 'sweetSpot' | 'threshold' | 'vo2' | 'tempo' | 'racePower';
 
 const RIDE_SETS: Record<RideKind, { zone: BikeZone; title: string; sets: [number, number][]; rec: number; share: number; minKm: number }> = {

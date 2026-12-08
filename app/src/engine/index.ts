@@ -16,3 +16,4 @@ export * from './sport';
 export * from './heartRate';
 export * from './ease';
 export * from './treadmill';
+export * from './custom';

@@ -100,8 +100,8 @@ const RACE_ZONES: Partial<Record<Zone, GoalDistance>> = {
 };
 
 /**
- * ± seconds per km around the target sent to the watch and used to judge runs.
- * Every paced step gets the same ±5 s/km band; only the single target pace is shown in the app.
+ * ± seconds per km around the target that runs are judged by. Every paced step gets the same ±5 s/km
+ * band; only the single target pace is shown in the app. The watch gets a wider band (sync.ts).
  */
 const TOLERANCE: Record<Zone, number> = {
   recovery: 5,

@@ -9,6 +9,7 @@ import { Button, Card, Icon, Txt, tick } from '@/components/ui';
 import {
   LEVEL_LABEL,
   MIN_PLAN_DAYS,
+  MAX_WEEKS,
   MIN_WEEKS,
   RACE_LABEL,
   RACE_METERS,
@@ -34,7 +35,9 @@ import {
   weeksUntil,
   TRI_DEFAULT_WEEKS,
   TRI_LABEL,
+  TRI_MAX_WEEKS,
   TRI_MIN_WEEKS,
+  isRunSession,
   TRI_RUN_GOAL,
   BIKE_KM,
   RUN_KM,
@@ -113,11 +116,33 @@ export default function OnboardingScreen() {
   const [longRideDay, setLongRideDay] = useState<Weekday>(existing?.tri?.longRideDay ?? 5);
   const [swimWeekly, setSwimWeekly] = useState(existing?.tri ? String(existing.tri.swimWeeklyM) : '');
   const [longestSwim, setLongestSwim] = useState(existing?.tri ? String(existing.tri.longestSwimM) : '');
-  const [bikeWeekly, setBikeWeekly] = useState(existing?.tri ? String(existing.tri.bikeWeeklyKm) : '');
-  const [longestRide, setLongestRide] = useState(existing?.tri ? String(existing.tri.longestRideKm) : '');
-  const [ftpText, setFtpText] = useState(existing?.tri ? String(existing.tri.ftp) : '');
-  const [speedText, setSpeedText] = useState(existing?.tri ? String(existing.tri.rideSpeed) : '');
-  const [swimPaceText, setSwimPaceText] = useState(existing?.tri ? formatPace(existing.tri.swimPace) : '');
+  // Like FTP and ride speed, current riding is shared by Ironman plans and the rides of a running plan.
+  const [bikeWeekly, setBikeWeekly] = useState(
+    existing?.tri ? String(existing.tri.bikeWeeklyKm) : existing?.crossRides ? String(existing.crossRides.weeklyKm) : '',
+  );
+  const [longestRide, setLongestRide] = useState(
+    existing?.tri ? String(existing.tri.longestRideKm) : existing?.crossRides ? String(existing.crossRides.longestKm) : '',
+  );
+  // FTP and ride speed are shared by Ironman plans and the rides of a running plan.
+  const [ftpText, setFtpText] = useState(
+    existing?.tri ? String(existing.tri.ftp) : existing?.crossRides?.ftp ? String(existing.crossRides.ftp) : existing?.own?.ftp ? String(existing.own.ftp) : '',
+  );
+  const [speedText, setSpeedText] = useState(
+    existing?.tri
+      ? String(existing.tri.rideSpeed)
+      : existing?.crossRides
+        ? String(existing.crossRides.rideSpeed)
+        : existing?.own?.rideSpeed
+          ? String(existing.own.rideSpeed)
+          : '',
+  );
+  const [rides, setRides] = useState(existing?.crossRides?.perWeek ?? 0);
+  // Own program: the athlete builds every session; setup only asks for (optional) targets.
+  const [own, setOwn] = useState(!!existing?.own);
+  const [ownBike, setOwnBike] = useState(existing?.own?.bike ?? false);
+  const [swimPaceText, setSwimPaceText] = useState(
+    existing?.tri ? formatPace(existing.tri.swimPace) : existing?.own?.swimPace ? formatPace(existing.own.swimPace) : '',
+  );
   const [goal, setGoal] = useState<GoalDistance>(existing?.program === 'tri' ? 'half' : existing?.goal ?? 'half');
   const [longDay, setLongDay] = useState<Weekday>(existing?.longRunDay ?? 6);
   const [raceDate, setRaceDate] = useState(
@@ -157,13 +182,24 @@ export default function OnboardingScreen() {
   const speed = num(speedText);
   const swimPace = parseSwimPace(swimPaceText);
   const sessions = swims + bikes + triRuns;
+  // Rides swap easy runs: with 3 runs a week there is one easy run, with 4 or more there are two.
+  const maxRides = Math.max(0, Math.min(2, runs - 2));
+  const crossRides = Math.min(rides, maxRides);
   const doublesNeeded = Math.max(0, sessions - days.length);
 
   const profile: UserProfile = useMemo(
     () => ({
       program,
+      own: own
+        ? {
+            bike: program === 'tri' || ownBike,
+            ...(ftp !== undefined && (program === 'tri' || ownBike) && { ftp }),
+            ...(speed !== undefined && (program === 'tri' || ownBike) && { rideSpeed: speed }),
+            ...(swimPace !== undefined && program === 'tri' && { swimPace }),
+          }
+        : undefined,
       tri:
-        program === 'tri'
+        program === 'tri' && !own
           ? {
               distance: triDist,
               swimsPerWeek: swims,
@@ -185,6 +221,10 @@ export default function OnboardingScreen() {
       runsPerWeek: program === 'tri' ? triRuns : runs,
       availableDays: [...days].sort((a, b) => a - b),
       longRunDay: longDay,
+      crossRides:
+        program === 'run' && !own && crossRides > 0
+          ? { perWeek: crossRides, rideSpeed: speed ?? NaN, weeklyKm: bikeW ?? NaN, longestKm: rideL ?? NaN, ...(ftp !== undefined && { ftp }) }
+          : undefined,
       injuryRisk: risk,
       level,
       raceResults: GOALS.map((g) => ({ distance: g.value, timeSec: parsedTimes[g.value] ?? 0 })).filter((r) => r.timeSec > 0),
@@ -195,10 +235,11 @@ export default function OnboardingScreen() {
         : [],
     }),
     // prettier-ignore
-    [program, triDist, swims, bikes, longRideDay, swimW, bikeW, swimL, rideL, ftp, speed, swimPace, goal, raceDate, eventName, today, runs, triRuns, days, longDay, risk, level, parsedTimes, weekly, longest, wantsDoubles, doubleDays, doublesNeeded],
+    [own, ownBike, program, triDist, swims, bikes, longRideDay, swimW, bikeW, swimL, rideL, ftp, speed, swimPace, goal, raceDate, eventName, today, runs, triRuns, days, longDay, crossRides, risk, level, parsedTimes, weekly, longest, wantsDoubles, doubleDays, doublesNeeded],
   );
 
   const weeks = weeksUntil(today, raceDate);
+  const maxWeeks = tri ? TRI_MAX_WEEKS : MAX_WEEKS;
   const invalidTimes = GOALS.filter((g) => times[g.value].trim() && !parsedTimes[g.value]);
 
   const toggleDay = (d: Weekday) => {
@@ -261,8 +302,9 @@ export default function OnboardingScreen() {
         {TRI_DISTANCES.map((t) => (
           <Choice
             key={t.value}
-            selected={triDist === t.value}
+            selected={!own && triDist === t.value}
             onPress={() => {
+              setOwn(false);
               setTriDist(t.value);
               if (!dateTouched) {
                 const d = triDefaultDate(t.value, today);
@@ -275,6 +317,10 @@ export default function OnboardingScreen() {
             <Txt v="small">{t.text}</Txt>
           </Choice>
         ))}
+        <Choice selected={own} onPress={() => setOwn(true)}>
+          <Text style={styles.choiceBig}>Own program</Text>
+          <Txt v="small">Build every session yourself, day by day</Txt>
+        </Choice>
       </View>
     ),
   };
@@ -477,6 +523,43 @@ export default function OnboardingScreen() {
     ),
   };
 
+  // Recent race times: needed for a generated plan, optional for an own program.
+  const timesCard = (
+        <Card pad={false}>
+          {GOALS.map((g, i) => {
+            const parsed = parsedTimes[g.value];
+            const bad = invalidTimes.some((x) => x.value === g.value);
+            return (
+              <View key={g.value} style={[styles.timeRow, i > 0 && styles.timeBorderTop]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.timeLabel}>{g.big}</Text>
+                  {parsed ? (
+                    <Txt v="caption" color={C.success}>
+                      Reads as {formatClock(parsed)}
+                    </Txt>
+                  ) : bad ? (
+                    <Txt v="caption" color={C.danger}>
+                      Not a {g.big} time we can read
+                    </Txt>
+                  ) : null}
+                </View>
+                <TextInput
+                  value={times[g.value]}
+                  onChangeText={(t) => setTimes({ ...times, [g.value]: t })}
+                  onBlur={() => parsed && setTimes((cur) => ({ ...cur, [g.value]: formatClock(parsed) }))}
+                  placeholder={PLACEHOLDER[g.value]}
+                  placeholderTextColor={C.faint}
+                  keyboardType="decimal-pad"
+                  autoCorrect={false}
+                  style={[styles.fieldInput, bad && { borderColor: C.danger }]}
+                  accessibilityLabel={`${g.big} time`}
+                />
+              </View>
+            );
+          })}
+        </Card>
+  );
+
   const runSteps = [
     {
       title: 'Which race?',
@@ -486,8 +569,9 @@ export default function OnboardingScreen() {
           {GOALS.map((g) => (
             <Choice
               key={g.value}
-              selected={goal === g.value}
+              selected={!own && goal === g.value}
               onPress={() => {
+                setOwn(false);
                 setGoal(g.value);
                 if (!dateTouched) {
                   const d = defaultRaceDate(g.value, today, longDay);
@@ -500,6 +584,10 @@ export default function OnboardingScreen() {
               <Txt v="small">{g.text}</Txt>
             </Choice>
           ))}
+          <Choice selected={own} onPress={() => setOwn(true)}>
+            <Text style={styles.choiceBig}>Own program</Text>
+            <Txt v="small">Build every session yourself, day by day</Txt>
+          </Choice>
         </View>
       ),
     },
@@ -545,8 +633,10 @@ export default function OnboardingScreen() {
               We recommend at least {tri ? TRI_MIN_WEEKS[triDist] : MIN_WEEKS[goal]} weeks for {tri ? `an ${TRI_LABEL[triDist]}` : `a ${RACE_LABEL[goal].toLowerCase()}`}. The plan will be compressed.
             </Note>
           ) : null}
-          {weeks > 30 ? (
-            <Note icon="information-outline">Your race is more than 30 weeks away, so structured training starts 30 weeks before it.</Note>
+          {weeks > maxWeeks ? (
+            <Note icon="information-outline">
+              Your race is more than {maxWeeks} weeks away, so structured training starts {maxWeeks} weeks before it.
+            </Note>
           ) : null}
         </View>
       ),
@@ -639,13 +729,61 @@ export default function OnboardingScreen() {
       ),
     },
     {
+      title: 'Do you want bike workouts?',
+      subtitle: 'Rides take the place of easy runs: the same aerobic work with less pounding. Your long run and hard sessions stay runs.',
+      ok:
+        crossRides === 0 ||
+        (bikeW !== undefined && rideL !== undefined &&
+          speed !== undefined && speed >= 12 && speed <= 50 && (ftpText.trim() ? ftp !== undefined && ftp >= 60 && ftp <= 600 : true)),
+      body: (
+        <View style={{ gap: S.sm }}>
+          <Choice selected={crossRides === 0} onPress={() => setRides(0)}>
+            <Txt v="h2">No, running only</Txt>
+          </Choice>
+          {[1, 2]
+            .filter((n) => n <= maxRides)
+            .map((n) => (
+              <Choice key={n} selected={crossRides === n} onPress={() => setRides(n)}>
+                <Txt v="h2">Yes, {n === 1 ? 'one ride' : 'two rides'} a week</Txt>
+                <Txt v="small">{n === 1 ? 'One easy run a week becomes a ride' : 'Two easy runs a week become rides'}</Txt>
+              </Choice>
+            ))}
+          {maxRides === 0 ? (
+            <Note icon="information-outline">With 2 runs a week both are key sessions, so there is no easy run to swap. Pick 3 or more runs to add rides.</Note>
+          ) : null}
+          {crossRides > 0 ? (
+            <Card pad={false} style={{ marginTop: S.md }}>
+              <SportHead icon="bike" label="Bike" />
+              <KmField label="Kilometres per week" hint="What you ride now. 0 if you don't." value={bikeWeekly} onChange={setBikeWeekly} placeholder="40" />
+              <View style={styles.timeBorder} />
+              <KmField label="Longest ride" hint="In the last 90 days. 0 if none." value={longestRide} onChange={setLongestRide} placeholder="30" />
+              <View style={styles.timeBorder} />
+              <KmField label="Usual ride speed" hint="Average on easy rides" value={speedText} onChange={setSpeedText} placeholder="25" unit="km/h" />
+              <View style={styles.timeBorder} />
+              <KmField label="FTP (optional)" hint="With a power meter. Leave empty to ride by feel." value={ftpText} onChange={setFtpText} placeholder="200" unit="W" />
+            </Card>
+          ) : null}
+          {crossRides > 0 ? (
+            <Txt v="small" style={{ marginTop: S.sm }}>
+              Each ride lasts about a quarter longer than the easy run it replaces{ftp ? `, at ${Math.round((ftp * 0.68) / 5) * 5} W` : ', at an easy, chatty effort'}.
+              {rideL !== undefined && bikeW !== undefined
+                ? ` Rides build from what you ride now and grow at most 10 % every two weeks, so they start at up to ${formatKm(
+                    Math.floor(Math.min(growthCap(rideL, 10, today, today, RIDE_SWIM_PERIOD_DAYS), growthCap(bikeW, 10 * crossRides, today, today, RIDE_SWIM_PERIOD_DAYS) / crossRides)),
+                  )}.`
+                : ''}
+            </Txt>
+          ) : null}
+        </View>
+      ),
+    },
+    {
       title: 'Do you want double days?',
       subtitle: 'A double day has a morning session and a short, easy run in the evening.',
       ok: !wantsDoubles || profile.doubleDays.length > 0,
       body: (
         <View style={{ gap: S.sm }}>
           <Choice selected={!wantsDoubles} onPress={() => setWantsDoubles(false)}>
-            <Txt v="h2">No, one run a day</Txt>
+            <Txt v="h2">No, one {crossRides > 0 ? 'session' : 'run'} a day</Txt>
           </Choice>
           <Choice selected={wantsDoubles} onPress={() => setWantsDoubles(true)}>
             <Txt v="h2">Yes, morning and evening</Txt>
@@ -670,7 +808,7 @@ export default function OnboardingScreen() {
               <Txt v="small" style={{ marginTop: S.lg }}>
                 {profile.doubleDays.length
                   ? `Double days: ${profile.doubleDays.map((d) => WEEKDAY_LONG[d]).join(', ')}. Your long-run day stays a single run.`
-                  : 'Tap the days that can take two runs.'}
+                  : `Tap the days that can take two ${crossRides > 0 ? 'sessions' : 'runs'}.`}
               </Txt>
             </View>
           ) : null}
@@ -719,41 +857,7 @@ export default function OnboardingScreen() {
       title: tri ? 'What are your current run times?' : 'What are your current times?',
       subtitle: 'Recent races or hard efforts. One is enough. Type it any way: 1.36.00, 1:36 or 13600.',
       ok: profile.raceResults.length > 0 && invalidTimes.length === 0,
-      body: (
-        <Card pad={false}>
-          {GOALS.map((g, i) => {
-            const parsed = parsedTimes[g.value];
-            const bad = invalidTimes.some((x) => x.value === g.value);
-            return (
-              <View key={g.value} style={[styles.timeRow, i > 0 && styles.timeBorderTop]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.timeLabel}>{g.big}</Text>
-                  {parsed ? (
-                    <Txt v="caption" color={C.success}>
-                      Reads as {formatClock(parsed)}
-                    </Txt>
-                  ) : bad ? (
-                    <Txt v="caption" color={C.danger}>
-                      Not a {g.big} time we can read
-                    </Txt>
-                  ) : null}
-                </View>
-                <TextInput
-                  value={times[g.value]}
-                  onChangeText={(t) => setTimes({ ...times, [g.value]: t })}
-                  onBlur={() => parsed && setTimes((cur) => ({ ...cur, [g.value]: formatClock(parsed) }))}
-                  placeholder={PLACEHOLDER[g.value]}
-                  placeholderTextColor={C.faint}
-                  keyboardType="decimal-pad"
-                  autoCorrect={false}
-                  style={[styles.fieldInput, bad && { borderColor: C.danger }]}
-                  accessibilityLabel={`${g.big} time`}
-                />
-              </View>
-            );
-          })}
-        </Card>
-      ),
+      body: timesCard,
     },
   ];
   const triSteps = [
@@ -800,8 +904,10 @@ export default function OnboardingScreen() {
               We recommend at least {tri ? TRI_MIN_WEEKS[triDist] : MIN_WEEKS[goal]} weeks for {tri ? `an ${TRI_LABEL[triDist]}` : `a ${RACE_LABEL[goal].toLowerCase()}`}. The plan will be compressed.
             </Note>
           ) : null}
-          {weeks > 30 ? (
-            <Note icon="information-outline">Your race is more than 30 weeks away, so structured training starts 30 weeks before it.</Note>
+          {weeks > maxWeeks ? (
+            <Note icon="information-outline">
+              Your race is more than {maxWeeks} weeks away, so structured training starts {maxWeeks} weeks before it.
+            </Note>
           ) : null}
         </View>
       ),
@@ -894,46 +1000,56 @@ export default function OnboardingScreen() {
       title: tri ? 'What are your current run times?' : 'What are your current times?',
       subtitle: 'Recent races or hard efforts. One is enough. Type it any way: 1.36.00, 1:36 or 13600.',
       ok: profile.raceResults.length > 0 && invalidTimes.length === 0,
-      body: (
-        <Card pad={false}>
-          {GOALS.map((g, i) => {
-            const parsed = parsedTimes[g.value];
-            const bad = invalidTimes.some((x) => x.value === g.value);
-            return (
-              <View key={g.value} style={[styles.timeRow, i > 0 && styles.timeBorderTop]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.timeLabel}>{g.big}</Text>
-                  {parsed ? (
-                    <Txt v="caption" color={C.success}>
-                      Reads as {formatClock(parsed)}
-                    </Txt>
-                  ) : bad ? (
-                    <Txt v="caption" color={C.danger}>
-                      Not a {g.big} time we can read
-                    </Txt>
-                  ) : null}
-                </View>
-                <TextInput
-                  value={times[g.value]}
-                  onChangeText={(t) => setTimes({ ...times, [g.value]: t })}
-                  onBlur={() => parsed && setTimes((cur) => ({ ...cur, [g.value]: formatClock(parsed) }))}
-                  placeholder={PLACEHOLDER[g.value]}
-                  placeholderTextColor={C.faint}
-                  keyboardType="decimal-pad"
-                  autoCorrect={false}
-                  style={[styles.fieldInput, bad && { borderColor: C.danger }]}
-                  accessibilityLabel={`${g.big} time`}
-                />
-              </View>
-            );
-          })}
-        </Card>
-      ),
+      body: timesCard,
     },
   ];
+  const ownBikeStep = {
+    title: 'Do you want bike workouts?',
+    subtitle: 'Choose whether + Add offers rides as well as runs.',
+    ok: true,
+    body: (
+      <View style={{ gap: S.sm }}>
+        <Choice selected={!ownBike} onPress={() => setOwnBike(false)}>
+          <Txt v="h2">No</Txt>
+        </Choice>
+        <Choice selected={ownBike} onPress={() => setOwnBike(true)}>
+          <Txt v="h2">Yes</Txt>
+        </Choice>
+      </View>
+    ),
+  };
+  const bikeOk = (!ftpText.trim() || (ftp !== undefined && ftp >= 60 && ftp <= 600)) && (!speedText.trim() || (speed !== undefined && speed >= 12 && speed <= 50));
+  const ownTargetsStep = {
+    title: 'Your paces (optional)',
+    subtitle: 'They suggest targets when you build a session. Skip anything you don\'t know: those steps are done by feel, or you type the target.',
+    ok: invalidTimes.length === 0 && bikeOk && (!tri || !swimPaceText.trim() || swimPace !== undefined),
+    body: (
+      <View style={{ gap: S.md }}>
+        <View>
+          <SportHead icon="run" label="Run: a recent race or hard effort" />
+          {timesCard}
+        </View>
+        {tri || ownBike ? (
+          <Card pad={false}>
+            <SportHead icon="bike" label="Bike" />
+            <KmField label="FTP" hint="Power you could hold for about an hour" value={ftpText} onChange={setFtpText} placeholder="230" unit="W" />
+            <View style={styles.timeBorder} />
+            <KmField label="Usual ride speed" hint="For ride times" value={speedText} onChange={setSpeedText} placeholder="28" unit="km/h" />
+          </Card>
+        ) : null}
+        {tri ? (
+          <Card pad={false}>
+            <SportHead icon="swim" label="Swim" />
+            <KmField label="Usual pace" hint="Per 100 m, e.g. 1.55" value={swimPaceText} onChange={setSwimPaceText} placeholder="1.55" unit="/100 m" />
+          </Card>
+        ) : null}
+      </View>
+    ),
+  };
+
   const steps: { title: string; subtitle?: string; ok: boolean; body: ReactNode }[] = [
     programStep,
-    ...(tri ? triSteps : runSteps),
+    ...(own ? (tri ? [triDistanceStep, ownTargetsStep] : [runSteps[0], ownBikeStep, ownTargetsStep]) : tri ? triSteps : runSteps),
     {
       title: 'Your plan is ready',
       ok: validateProfile(profile).length === 0,
@@ -1009,6 +1125,16 @@ function andList(items: string[]): string {
 function Summary({ profile }: { profile: UserProfile }) {
   const errors = validateProfile(profile);
   const plan = useMemo(() => (errors.length ? undefined : generatePlan(profile)), [profile, errors.length]);
+  if (profile.own && !errors.length) {
+    return (
+      <Card>
+        <Txt v="h2">An empty calendar, ready for you</Txt>
+        <Txt v="bodyReg" style={{ marginTop: S.sm }}>
+          Tap + Add on any day in the Plan tab (or Add session in the Calendar), pick {profile.program === 'tri' ? 'swim, bike or run' : profile.own.bike ? 'run or bike' : 'a run type'}, and adjust the ready-made session.
+        </Txt>
+      </Card>
+    );
+  }
   if (plan && profile.program === 'tri') return <TriSummary profile={plan.profile} plan={plan} />;
   if (!plan) {
     return (
@@ -1024,7 +1150,7 @@ function Summary({ profile }: { profile: UserProfile }) {
   const v = plan.baseVdot;
   const est = predictRaceSeconds(plan.baseVdot + plan.vdotGain, RACE_METERS[profile.goal]);
   const kms = plan.weeks.map((w) => w.targetKm);
-  const longest = Math.max(...plan.workouts.filter((w) => w.type !== 'race').map((w) => w.distanceKm));
+  const longest = Math.max(...plan.workouts.filter((w) => w.type !== 'race' && isRunSession(w)).map((w) => w.distanceKm));
   const raceKm = RACE_METERS[profile.goal] / 1000;
   const paces: [string, number][] = [
     ['Easy', paceRangeForZone('easy', v)!.target],
@@ -1040,6 +1166,9 @@ function Summary({ profile }: { profile: UserProfile }) {
       'Runs per week',
       `${profile.runsPerWeek}${profile.doubleDays.length ? `, doubles on ${andList(profile.doubleDays.map((d) => WEEKDAY_SHORT[d]))}` : ''}`,
     ],
+    ...(profile.crossRides
+      ? [['Rides per week', `${profile.crossRides.perWeek}, in place of easy runs`] as [string, string]]
+      : []),
   ];
   return (
     <View style={{ gap: S.md }}>

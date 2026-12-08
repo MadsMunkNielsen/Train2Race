@@ -78,12 +78,18 @@ export function DatePicker({
   minDate,
   month,
   onMonthChange,
+  mark = 'flag-checkered',
+  disabledDate,
 }: {
   value: ISODate;
   onChange: (d: ISODate) => void;
   minDate: ISODate;
   month: ISODate;
   onMonthChange: (m: ISODate) => void;
+  /** Icon under the selected day: a flag for race days. */
+  mark?: 'flag-checkered' | 'check-bold';
+  /** Days that can't be picked besides those before minDate. */
+  disabledDate?: (d: ISODate) => boolean;
 }) {
   const today = todayISO();
   return (
@@ -94,7 +100,7 @@ export function DatePicker({
         <View key={row[0]} style={styles.row}>
           {row.map((d) => {
             const inMonth = d.slice(0, 7) === month.slice(0, 7);
-            const disabled = d < minDate;
+            const disabled = d < minDate || !!disabledDate?.(d);
             const selected = d === value;
             return (
               <Pressable
@@ -115,7 +121,7 @@ export function DatePicker({
                     </Text>
                   </View>
                 ) : null}
-                {selected ? <Icon name="flag-checkered" size={13} color={C.ink} style={{ marginTop: 2 }} /> : <View style={{ height: 15 }} />}
+                {selected ? <Icon name={mark} size={13} color={C.ink} style={{ marginTop: 2 }} /> : <View style={{ height: 15 }} />}
               </Pressable>
             );
           })}

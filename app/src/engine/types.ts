@@ -76,6 +76,43 @@ export interface UserProfile {
   targets?: 'pace' | 'hr';
   /** Maximum heart rate, beats per minute. */
   maxHr?: number;
+  /** Running plans: easy runs swapped for easy rides each week (cross-training). */
+  crossRides?: CrossRides;
+  /** Own program: no generated sessions; the athlete builds every session. */
+  own?: OwnProgram;
+}
+
+/** Setup of an own program. Every target is optional: without it, steps are done by feel or typed in. */
+export interface OwnProgram {
+  /** Running programs: rides can be added too. Ironman programs always have them. */
+  bike: boolean;
+  ftp?: number;
+  /** km/h, for ride times. */
+  rideSpeed?: number;
+  /** Usual swim pace, s per 100 m. */
+  swimPace?: number;
+}
+
+/** A session the athlete built in an own program. */
+export interface CustomSession {
+  id: string;
+  date: ISODate;
+  type: WorkoutType;
+  title: string;
+  blocks: WorkoutBlock[];
+}
+
+/** Rides that take the place of easy runs in a running plan. */
+export interface CrossRides {
+  /** Easy runs a week that become rides (1 or 2). Weeks with fewer easy runs swap what they have. */
+  perWeek: number;
+  /** Usual easy-ride speed, km/h: sets the ride's distance. */
+  rideSpeed: number;
+  /** What the athlete rides now: km per week, and the longest ride of the last 90 days. Rides grow from here. */
+  weeklyKm: number;
+  longestKm: number;
+  /** Rides get endurance watts when the FTP is known, otherwise they are ridden by feel. */
+  ftp?: number;
 }
 
 export type Phase = 'base' | 'build' | 'peak' | 'taper';
@@ -244,6 +281,8 @@ export interface TrainingPlan {
   moves: PlanMoves;
   /** Sessions made easier ("Not feeling 100% today"), by workout id. */
   eased: string[];
+  /** Own programs: the sessions the athlete built, which the workouts are made from. */
+  custom?: CustomSession[];
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +307,10 @@ export interface CompletedActivity {
   durationS: number;
   avgHr?: number;
   maxHr?: number;
+  /** Watch that recorded it, e.g. "Forerunner 965". */
+  device?: string;
+  /** GPS track as [lat, lon], thinned to about 150 points; absent for indoor sessions. */
+  route?: [number, number][];
   /** One lap per executed workout step when the run was a structured Garmin workout. */
   laps?: ActivityLap[];
 }
@@ -279,6 +322,8 @@ export interface StepResult {
   role: StepRole;
   target?: PaceRange;
   actualPace: number; // sec/km
+  /** Distance actually covered in the step (its lap). */
+  distanceM: number;
   /** + = slower than the slow end of target, - = faster than the fast end, 0 = in range. */
   deviation: number;
 }

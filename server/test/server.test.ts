@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { lapsFromDetails } from '../src/garmin/activityMapper.js';
+import { deviceLabel, lapsFromDetails, routeFromSamples } from '../src/garmin/activityMapper.js';
 import { speedFromPace, toGarminWorkout } from '../src/garmin/workoutMapper.js';
 import type { GarminRepeatStep, GarminStep } from '../src/garmin/workoutMapper.js';
 import type { Store } from '../src/store.js';
@@ -112,6 +112,22 @@ describe('laps from activity details', () => {
     expect(laps).toHaveLength(2);
     expect(laps[0]).toEqual({ distanceM: 900, durationS: 300, avgHr: 140 });
     expect(laps[1]).toEqual({ distanceM: 1200, durationS: 300, avgHr: 165 });
+  });
+
+  it('keeps a thinned GPS track and a readable device name', () => {
+    // 600 samples, the first 10 indoors (no GPS); out of order to check the sort.
+    const samples = Array.from({ length: 600 }, (_, i) => ({
+      startTimeInSeconds: 1000 + i,
+      ...(i >= 10 && { latitudeInDegree: 57.0481234567 + i * 1e-5, longitudeInDegree: 9.9187 }),
+    })).reverse();
+    const route = routeFromSamples(samples)!;
+    expect(route.length).toBeLessThanOrEqual(151);
+    expect(route[0]).toEqual([57.04822, 9.9187]); // first GPS point, rounded to 5 decimals
+    expect(route[route.length - 1]).toEqual([57.05411, 9.9187]); // last point always kept
+    expect(routeFromSamples([{ startTimeInSeconds: 1 }, { startTimeInSeconds: 2 }])).toBeUndefined(); // treadmill
+    expect(deviceLabel('forerunner965')).toBe('Forerunner 965');
+    expect(deviceLabel('Forerunner 965')).toBe('Forerunner 965');
+    expect(deviceLabel('unknown')).toBeUndefined();
   });
 });
 

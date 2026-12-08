@@ -315,6 +315,50 @@ export function StructureChart({ workout, height = 84 }: { workout: PlannedWorko
   );
 }
 
+/**
+ * Outline of a GPS track, without map tiles: each leg is a short rotated bar, and a dot marks the finish.
+ * A flat projection is fine at the scale of one run.
+ */
+export function RouteTrace({ route, width = 56, height = 72, stroke = 3 }: { route: [number, number][]; width?: number; height?: number; stroke?: number }) {
+  const k = Math.cos((route[0][0] * Math.PI) / 180); // a degree of longitude shrinks away from the equator
+  const xs = route.map(([, lon]) => lon * k);
+  const ys = route.map(([lat]) => -lat);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const spanX = Math.max(...xs) - minX || 1e-9;
+  const spanY = Math.max(...ys) - minY || 1e-9;
+  const pad = stroke * 1.5;
+  const scale = Math.min((width - 2 * pad) / spanX, (height - 2 * pad) / spanY);
+  const ox = (width - spanX * scale) / 2;
+  const oy = (height - spanY * scale) / 2;
+  const pts = xs.map((x, i) => [ox + (x - minX) * scale, oy + (ys[i] - minY) * scale]);
+  const [ex, ey] = pts[pts.length - 1];
+  return (
+    <View style={{ width, height }} accessibilityLabel="Route map">
+      {pts.slice(1).map(([x2, y2], i) => {
+        const [x1, y1] = pts[i];
+        const len = Math.hypot(x2 - x1, y2 - y1) + stroke; // overlap so the corners close
+        return (
+          <View
+            key={i}
+            style={{
+              position: 'absolute',
+              left: (x1 + x2) / 2 - len / 2,
+              top: (y1 + y2) / 2 - stroke / 2,
+              width: len,
+              height: stroke,
+              borderRadius: stroke / 2,
+              backgroundColor: C.ink,
+              transform: [{ rotate: `${Math.atan2(y2 - y1, x2 - x1)}rad` }],
+            }}
+          />
+        );
+      })}
+      <View style={{ position: 'absolute', left: ex - stroke * 1.5, top: ey - stroke * 1.5, width: stroke * 3, height: stroke * 3, borderRadius: stroke * 1.5, backgroundColor: C.ink }} />
+    </View>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Step list
 

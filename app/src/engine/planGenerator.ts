@@ -4,8 +4,12 @@ import { addDays, diffDays, startOfWeek, weekdayOf } from './dates';
 import { formatClock } from './format';
 import { RACE_METERS, clamp, estimateVdot, paceRangeForZone, predictRaceSeconds } from './paces';
 import { isAdjacent, selectQualityDays, selectRunDays } from './schedule';
-import { generateTriPlan, validateTriProfile } from './triPlan';
+import { addExtras, buildOwnPlan } from './custom';
+import { isRunSession } from './sport';
+import { crossTrainingRide } from './triSessions';
+import { RIDE_SWIM_PERIOD_DAYS, generateTriPlan, growthCap, validateTriProfile } from './triPlan';
 import type {
+  CustomSession,
   GoalDistance,
   ISODate,
   InjuryRisk,
@@ -67,6 +71,8 @@ const LONG_SHARE_BONUS: Record<GoalDistance, number> = { '5k': 0, '10k': 0.02, h
 /** Long run the plan builds towards by the end of the peak phase. */
 const LONG_PEAK_FLOOR: Record<GoalDistance, number> = { '5k': 8, '10k': 11, half: 18, marathon: 30 };
 const LONG_FLOOR_RISK: Record<InjuryRisk, number> = { low: 1, moderate: 1, high: 0.85 };
+/** A ride in place of an easy run lasts this much longer than the run, for about the same aerobic work. */
+export const RIDE_TIME_PER_RUN = 1.25;
 
 /** How each level changes the plan. */
 export const LEVEL: Record<
@@ -125,13 +131,18 @@ function maxQualityPerWeek(runs: number, risk: InjuryRisk, level: Level): number
 }
 
 export function phaseSplit(trainingWeeks: number): Phase[] {
-  const base = Math.max(1, Math.round(trainingWeeks * 0.4));
+  let base = Math.max(1, Math.round(trainingWeeks * 0.4));
   let build = Math.max(1, Math.round(trainingWeeks * 0.35));
   let peak = trainingWeeks - base - build;
   if (peak < 1 && trainingWeeks >= 4) {
     build -= 1;
     peak += 1;
   }
+  // Long (year-long) plans keep build and peak race-sized; the extra weeks go to base.
+  // Never binds below about 34 weeks, so running plans are unchanged.
+  build = Math.min(build, 12);
+  peak = Math.min(peak, 8);
+  base = trainingWeeks - build - peak;
   const out: Phase[] = [];
   for (let i = 0; i < trainingWeeks; i++) {
     out.push(i < base ? 'base' : i < base + build ? 'build' : 'peak');
@@ -166,9 +177,19 @@ export interface GenerateOptions {
   createdAt?: string;
   /** Workout ids to make easier ("Not feeling 100% today"). */
   eased?: string[];
+  /** Own programs: the sessions the athlete built. */
+  custom?: CustomSession[];
 }
 
 export function validateProfile(p: UserProfile): string[] {
+  if (p.own) {
+    const o = p.own;
+    const errors: string[] = [];
+    if (o.ftp !== undefined && !(o.ftp >= 60 && o.ftp <= 600)) errors.push('Enter an FTP between 60 and 600 W, or leave it empty.');
+    if (o.rideSpeed !== undefined && !(o.rideSpeed >= 12 && o.rideSpeed <= 50)) errors.push('Enter a ride speed between 12 and 50 km/h, or leave it empty.');
+    if (o.swimPace !== undefined && !(o.swimPace >= 60 && o.swimPace <= 300)) errors.push('Enter a swim pace between 1:00 and 5:00 per 100 m, or leave it empty.');
+    return errors;
+  }
   if (p.program === 'tri') return validateTriProfile(p);
   const errors: string[] = [];
   if (p.runsPerWeek < 2 || p.runsPerWeek > 6) errors.push('Runs per week must be between 2 and 6.');
@@ -179,6 +200,11 @@ export function validateProfile(p: UserProfile): string[] {
   if (!(p.longestRunKm >= 3)) errors.push('Enter your longest run of the last 90 days (at least 3 km).');
   if (p.doubleDays.some((d) => !p.availableDays.includes(d))) errors.push('Double days must be days you are available.');
   if (diffDays(p.startDate, p.raceDate) < MIN_PLAN_DAYS) errors.push('Pick a race date at least 3 weeks away.');
+  const c = p.crossRides;
+  if (c && !(c.perWeek >= 1 && c.perWeek <= 2)) errors.push('Pick 1 or 2 rides a week.');
+  if (c && !(c.rideSpeed >= 12 && c.rideSpeed <= 50)) errors.push('Enter a ride speed between 12 and 50 km/h.');
+  if (c?.ftp !== undefined && !(c.ftp >= 60 && c.ftp <= 600)) errors.push('Enter an FTP between 60 and 600 W, or leave it empty.');
+  if (c && !(c.weeklyKm >= 0 && c.longestKm >= 0)) errors.push('Enter how much you ride now (0 is fine).');
   return errors;
 }
 
@@ -186,7 +212,9 @@ type Built = { date: ISODate; s: BuiltSession; isKey: boolean; vdot: number; slo
 type QualityKind = 'intervals' | 'tempo' | 'fartlek' | 'ladder' | 'racePace';
 
 export function generatePlan(profile: UserProfile, opts: GenerateOptions = {}): TrainingPlan {
-  const built = profile.program === 'tri' && profile.tri ? generateTriPlan(profile, opts) : generateRunPlan(profile, opts);
+  const built = profile.own
+    ? buildOwnPlan(profile, opts.custom ?? [], opts)
+    : addExtras(profile.program === 'tri' && profile.tri ? generateTriPlan(profile, opts) : generateRunPlan(profile, opts), opts.custom ?? []);
   return applyHeartRate(applyEasing(built, opts.eased ?? []));
 }
 
@@ -385,17 +413,33 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     }
     const doubleKm = doubles.reduce((sum, b) => sum + estimateBlocks(b.s.blocks, b.vdot).km, 0);
 
-    // 4) Easy runs fill the remaining run days
+    // 4) Easy runs fill the remaining run days. With cross-training the week's last easy runs become
+    //    rides of about the same effort; the long run and the hard sessions stay runs.
     const used = new Set(week.map((b) => b.date));
     const easyDays = runDays.map(dateOf).filter((d) => !used.has(d));
     const remaining = weekKm - longKmBase - qualityKm - doubleKm;
     const maxEasy = Math.max(4, Math.min(longKmBase * 0.75, 14));
     const perEasy = easyDays.length ? clamp(remaining / easyDays.length, 3, maxEasy) : 0;
     if (easyDays.length && phase !== 'taper') lastEasyKm = perEasy;
+    const cross = profile.crossRides;
+    const rideCount = Math.min(cross?.perWeek ?? 0, easyDays.length);
+    const rideDates = new Set(easyDays.slice(easyDays.length - rideCount));
     let stridesGiven = false;
     for (const date of easyDays) {
       const ctx = ctxFor(date);
       const km = Math.max(2.5, roundHalf(perEasy * volumeOn(date)));
+      if (cross && rideDates.has(date)) {
+        const rideHours = (km * paceRangeForZone('easy', ctx.vdot)!.target * RIDE_TIME_PER_RUN) / 3600;
+        // Rides build from what the athlete rides now, like an Ironman plan's: one ride is at most the
+        // longest recent ride, and a week's rides at most the current weekly km, each +10 % per two weeks.
+        const cap = Math.min(
+          growthCap(cross.longestKm, 10, profile.startDate, date, RIDE_SWIM_PERIOD_DAYS),
+          growthCap(cross.weeklyKm, 10 * rideCount, profile.startDate, date, RIDE_SWIM_PERIOD_DAYS) / rideCount,
+        );
+        const rideKm = Math.min(Math.round(rideHours * cross.rideSpeed), Math.floor(cap));
+        week.push({ date, s: crossTrainingRide(rideKm, cross.rideSpeed, cross.ftp), isKey: false, vdot: ctx.vdot });
+        continue;
+      }
       const withStrides =
         !stridesGiven && R >= 3 && !cutback && (phase === 'base' || phase === 'build') && inTraining(date);
       if (withStrides) stridesGiven = true;
@@ -468,7 +512,8 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
 
   const weeks: PlanWeek[] = weekTargets.map((t, i) => {
     const w = i + 1;
-    const km = workouts.filter((x) => x.week === w).reduce((s, x) => s + x.distanceKm, 0);
+    // Running km only: rides in place of easy runs don't count towards it.
+    const km = workouts.filter((x) => x.week === w && isRunSession(x)).reduce((s, x) => s + x.distanceKm, 0);
     return { week: w, startDate: addDays(firstMonday, 7 * i), phase: t.phase, targetKm: Math.round(km), cutback: t.cutback };
   });
 
@@ -598,17 +643,18 @@ export function applyAdjustment(plan: TrainingPlan, adj: PlanAdjustment): Traini
     moves: plan.moves,
     createdAt: plan.createdAt,
     eased: plan.eased,
+    custom: plan.custom,
   });
 }
 
 export function withMoves(plan: TrainingPlan, moves: PlanMoves): TrainingPlan {
-  return generatePlan(plan.profile, { adjustments: plan.adjustments, moves, createdAt: plan.createdAt, eased: plan.eased });
+  return generatePlan(plan.profile, { adjustments: plan.adjustments, moves, createdAt: plan.createdAt, eased: plan.eased, custom: plan.custom });
 }
 
 /** The plan with one more (or one fewer) session made easier. */
 export function withEased(plan: TrainingPlan, workoutId: string, on: boolean): TrainingPlan {
   const eased = on ? [...new Set([...plan.eased, workoutId])] : plan.eased.filter((x) => x !== workoutId);
-  return generatePlan(plan.profile, { adjustments: plan.adjustments, moves: plan.moves, createdAt: plan.createdAt, eased });
+  return generatePlan(plan.profile, { adjustments: plan.adjustments, moves: plan.moves, createdAt: plan.createdAt, eased, custom: plan.custom });
 }
 
 /** VDOT used for paces on a given date (base + progression + accepted adjustments). */

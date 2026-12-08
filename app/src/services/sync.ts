@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { addDays, hasBike, hasRun, indoorVersion, todayISO, treadmillVersion } from '@/engine';
-import type { PlannedWorkout } from '@/engine';
+import type { PlannedWorkout, WorkoutStep } from '@/engine';
 import { useAppStore } from '@/store/appStore';
 import type { WatchState } from '@/store/appStore';
 import { DemoWatchClient } from './watch/demoClient';
@@ -30,9 +30,19 @@ export function canGoIndoors(w: PlannedWorkout): boolean {
   return w.type !== 'race' && w.type !== 'swim' && (hasBike(w.blocks) || hasRun(w.blocks));
 }
 
-/** The version of a session that goes to the watch: the indoor one when chosen. */
+/**
+ * ± s/km the watch allows around each target pace (Garmin and COROS alike). Wider than the band the
+ * app judges runs by, so the watch doesn't nag over a few seconds.
+ */
+export const WATCH_PACE_TOLERANCE = 10;
+
+const watchPace = (s: WorkoutStep): WorkoutStep =>
+  s.pace ? { ...s, pace: { ...s.pace, fast: s.pace.target - WATCH_PACE_TOLERANCE, slow: s.pace.target + WATCH_PACE_TOLERANCE } } : s;
+
+/** The version of a session that goes to the watch: the indoor one when chosen, with the watch's pace band. */
 export function watchVersion(w: PlannedWorkout): PlannedWorkout {
-  return useAppStore.getState().indoor?.[w.id] && canGoIndoors(w) ? { ...w, blocks: indoorBlocks(w) } : w;
+  const blocks = useAppStore.getState().indoor?.[w.id] && canGoIndoors(w) ? indoorBlocks(w) : w.blocks;
+  return { ...w, blocks: blocks.map((b) => (b.kind === 'step' ? watchPace(b) : { ...b, steps: b.steps.map(watchPace) })) };
 }
 
 /** Stable fingerprint of what the watch would show. */

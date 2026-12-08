@@ -70,5 +70,9 @@ export interface CompletedActivity {
   durationS: number;
   avgHr?: number;
   maxHr?: number;
+  /** Watch that recorded it, e.g. "Forerunner 965". */
+  device?: string;
+  /** GPS track as [lat, lon], thinned to about 150 points; absent for indoor sessions. */
+  route?: [number, number][];
   laps?: ActivityLap[];
 }

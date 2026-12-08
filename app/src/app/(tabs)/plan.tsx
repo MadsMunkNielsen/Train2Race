@@ -21,6 +21,8 @@ import {
   moveWorkout,
   triLabel,
   resetWeekMoves,
+  WEEKDAY_SHORT,
+  weekdayOf,
   weekWarnings,
 } from '@/engine';
 import type { ISODate, PlanWeek, PlannedWorkout, Sport, WorkoutType } from '@/engine';
@@ -70,7 +72,11 @@ export default function PlanScreen() {
     <SafeAreaView edges={['top']} style={styles.screen}>
       <TabHeader
         title="Plan"
-        subtitle={`${plan.profile.eventName || (isTriPlan(plan) ? triLabel(plan) : RACE_LABEL[plan.profile.goal])} · ${formatShortDate(plan.raceDate)}`}
+        subtitle={
+          plan.profile.own
+            ? 'Own program'
+            : `${plan.profile.eventName || (isTriPlan(plan) ? triLabel(plan) : RACE_LABEL[plan.profile.goal])} · ${formatShortDate(plan.raceDate)}`
+        }
       />
       <ScrollView contentContainerStyle={styles.content} scrollEnabled={!dragging}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filters} contentContainerStyle={{ gap: S.sm, paddingHorizontal: S.lg }}>
@@ -104,7 +110,7 @@ export default function PlanScreen() {
           }}
         />
 
-        <RaceTimes view={view} />
+        {plan.profile.own ? null : <RaceTimes view={view} />}
 
         <View style={{ marginTop: S.xl }}>
           <Segmented
@@ -160,6 +166,8 @@ export default function PlanScreen() {
 function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanView; filter: TypeFilter; current: boolean }) {
   const router = useRouter();
   const setMoves = useAppStore((s) => s.setMoves);
+  const copyWeek = useAppStore((s) => s.copyWeek);
+  const own = !!view.plan.profile.own;
   const connected = useAppStore((s) => s.watch.connected);
   const [editing, setEditing] = useState(false);
   const [picked, setPicked] = useState<string>();
@@ -172,7 +180,10 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
   const days = Array.from({ length: 7 }, (_, i) => addDays(week.startDate, i)).filter(
     (d) => d >= plan.startDate && d <= plan.raceDate,
   );
-  const movable = workouts.some((w) => w.type !== 'race' && w.slot !== 'pm' && w.date >= today);
+  // Own programs move sessions by editing them, not by rearranging.
+  const movable = !own && workouts.some((w) => w.type !== 'race' && w.slot !== 'pm' && w.date >= today);
+  const prevMonday = addDays(week.startDate, -7);
+  const lastWeek = (plan.custom ?? []).filter((s) => s.date >= prevMonday && s.date < week.startDate);
   const pickedWorkout = workouts.find((w) => w.id === picked);
   const warnings = editing ? weekWarnings(plan, week.week) : [];
   const hasMoves = workouts.some((w) => plan.moves[w.id]);
@@ -274,8 +285,8 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
             style={{ flex: 1 }}
           >
             <Txt v="small">
-              {formatDayMonth(week.startDate)} – {formatDayMonth(addDays(week.startDate, 6))} · {PHASE_LABEL[week.phase]}
-              {week.cutback ? ', lighter week' : ' week'}
+              {formatDayMonth(week.startDate)} – {formatDayMonth(addDays(week.startDate, 6))}
+              {own ? '' : ` · ${PHASE_LABEL[week.phase]}${week.cutback ? ', lighter week' : ' week'}`}
             </Txt>
             <Txt v="h1" style={{ fontSize: 34, lineHeight: 38, marginTop: 2 }}>
               Week {week.week}
@@ -389,7 +400,25 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
               </View>
             );
           })
-        : shown.map((w, i) => (
+        : own
+          ? days.map((d, i) => {
+              const ws = shown.filter((w) => w.date === d);
+              const canAdd = workouts.filter((w) => w.date === d).length < 2 && d >= today;
+              return (
+                <View key={d} style={i > 0 && styles.rowDivider}>
+                  {ws.map((w, k) => (
+                    <View key={w.id}>
+                      {k > 0 ? <View style={styles.sameDayDivider} /> : null}
+                      <WorkoutRow workout={w} status={view.statusOf(w)} day linked={ws.length > 1} onPress={() => onRow(w)} />
+                    </View>
+                  ))}
+                  {canAdd || !ws.length ? (
+                    <AddRow date={d} showDay={!ws.length} disabled={!canAdd} onPress={() => router.push(`/build?date=${d}`)} />
+                  ) : null}
+                </View>
+              );
+            })
+          : shown.map((w, i) => (
             <View key={w.id} style={i > 0 && !(w.slot === 'pm' && shown[i - 1].date === w.date) && styles.rowDivider}>
               {i > 0 && w.slot === 'pm' && shown[i - 1].date === w.date ? <View style={styles.sameDayDivider} /> : null}
               <WorkoutRow
@@ -401,7 +430,38 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
               />
             </View>
           ))}
-      {!editing && !shown.length ? (
+      {!own && !editing && addDays(week.startDate, 6) >= today && week.startDate < plan.raceDate ? (
+        <View style={styles.editFoot}>
+          <Button
+            small
+            variant="ghost"
+            icon="plus"
+            title="Add session"
+            onPress={() => {
+              tick();
+              router.push(`/build?date=${week.startDate > today ? week.startDate : today}`);
+            }}
+            style={{ alignSelf: 'flex-start', marginTop: S.sm }}
+          />
+        </View>
+      ) : null}
+      {own && !editing && lastWeek.length && !workouts.length && addDays(week.startDate, 6) >= today ? (
+        <View style={styles.editFoot}>
+          <Button
+            small
+            variant="secondary"
+            icon="content-copy"
+            title={`Copy last week (${lastWeek.length} ${lastWeek.length === 1 ? 'session' : 'sessions'})`}
+            onPress={() => {
+              tick();
+              copyWeek(prevMonday, week.startDate);
+              if (connected) syncWatch().catch(() => undefined);
+            }}
+            style={{ alignSelf: 'flex-start', marginTop: S.md }}
+          />
+        </View>
+      ) : null}
+      {!own && !editing && !shown.length ? (
         <Txt v="small" style={{ padding: S.xl }}>
           No {filter === 'all' ? 'runs' : TYPE_LABEL[filter as WorkoutType].toLowerCase() + ' sessions'} this week.
         </Txt>
@@ -441,6 +501,36 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
 
 // ---------------------------------------------------------------------------
 
+
+/** Own programs: an empty slot on a day, tap to build a session there. */
+function AddRow({ date, showDay, disabled, onPress }: { date: ISODate; showDay: boolean; disabled: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={() => {
+        tick();
+        onPress();
+      }}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={`Add a session on ${formatDayMonth(date)}`}
+      style={({ pressed }) => [styles.addRow, pressed && { opacity: 0.6 }]}
+    >
+      <Text style={styles.addDay}>{showDay ? WEEKDAY_SHORT[weekdayOf(date)] : ''}</Text>
+      {disabled ? (
+        <Txt v="small" color={C.ink3}>
+          Rest day
+        </Txt>
+      ) : (
+        <>
+          <Icon name="plus" size={20} color={C.ink2} />
+          <Txt v="label" color={C.ink2} style={{ marginLeft: 6 }}>
+            Add
+          </Txt>
+        </>
+      )}
+    </Pressable>
+  );
+}
 
 /** Ironman: estimated finish on race day and today, with the three legs. */
 /** Done amount of a session (km, or hours for Ironman plans). Ticked off by hand counts as planned. */
@@ -499,5 +589,7 @@ const styles = themed(() => StyleSheet.create({
   rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, marginHorizontal: 0 },
   editFoot: { paddingHorizontal: S.xl, paddingBottom: S.lg, gap: S.sm },
   dropTarget: { backgroundColor: C.successSoft },
+  addRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: S.xl, paddingVertical: S.md, minHeight: 52 },
+  addDay: { width: 46, fontFamily: F.medium, fontSize: 16, color: C.ink2 },
   warning: { flexDirection: 'row', alignItems: 'center', gap: S.sm, backgroundColor: C.warnSoft, borderRadius: R.tile, padding: S.md },
 }));

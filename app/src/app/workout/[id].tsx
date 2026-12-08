@@ -5,21 +5,24 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Card, Grad, Icon, IconButton, Metric, Section, Segmented, Txt, tick } from '@/components/ui';
 import type { IconName } from '@/components/ui';
-import { WatchBadge, StepList, StructureChart, headline } from '@/components/workout';
+import { RouteTrace, WatchBadge, StepList, StructureChart, headline } from '@/components/workout';
 import { stepTargetShort } from '@/components/measure';
 import {
   ZONE_LABEL,
+  addDays,
   analyzeWorkout,
   flattenBlocks,
   formatClock,
   formatLongDate,
   formatMinutes,
   formatPace,
+  formatShortDate,
   canEase,
   hasBike,
   hasRun,
 } from '@/engine';
-import type { StepResult, Zone } from '@/engine';
+import type { CompletedActivity, ISODate, StepResult, Zone } from '@/engine';
+import { DaySheet, Sheet } from '@/components/Sheet';
 import { canGoIndoors, indoorBlocks, pushWorkout, syncWatch, useWatchSyncState } from '@/services/sync';
 import { PROVIDER_LABEL } from '@/services/watch/types';
 import { useAppStore, usePlanView } from '@/store/appStore';
@@ -137,6 +140,62 @@ export default function WorkoutScreen() {
           <Metric value={head ? head.value : 'Hard'} unit={head?.unit} label={head ? head.label : 'Effort'} />
         </Card>
 
+        {/* A synced run goes first: once the session is done, what you ran matters more than the plan. */}
+        {act && analysis ? (
+          <Section
+            title={act.sport === 'bike' ? 'Your ride' : act.sport === 'swim' ? 'Your swim' : 'Your run'}
+            right={<Icon name="check-circle" size={22} color={C.success} />}
+          >
+            <Card>
+              <View style={styles.runHead}>
+                {act.route ? <RouteTrace route={act.route} /> : null}
+                <View style={{ flex: 1 }}>
+                  <Txt v="title" numberOfLines={2}>
+                    {act.name || workout.title}
+                  </Txt>
+                  <Txt v="small">{startedAt(act, view.today)}</Txt>
+                </View>
+              </View>
+              <View style={styles.runStats}>
+                <Metric value={(act.distanceM / 1000).toFixed(1)} unit="km" label="Distance" />
+                {act.sport === 'bike' ? (
+                  <Metric value={(3600 / analysis.avgPace).toFixed(1)} unit="km/h" label="Avg speed" />
+                ) : act.sport === 'swim' ? (
+                  <Metric value={formatPace(analysis.avgPace / 10)} unit="/100 m" label="Avg pace" />
+                ) : (
+                  <Metric value={formatPace(analysis.avgPace)} unit="/km" label="Avg pace" />
+                )}
+                <Metric value={formatClock(act.durationS)} label="Time" />
+                {act.avgHr ? <Metric value={String(act.avgHr)} unit="bpm" label="Avg HR" /> : null}
+              </View>
+              {analysis.lapsMatched && (act.sport ?? 'run') === 'run' ? (
+                <View style={styles.table}>
+                  <View style={styles.tr}>
+                    <Text style={[styles.th, { flex: 1.5 }]}>Step</Text>
+                    <Text style={[styles.th, styles.kmCol]}>km</Text>
+                    <Text style={styles.th}>Target</Text>
+                    <Text style={[styles.th, { textAlign: 'right' }]}>Actual</Text>
+                  </View>
+                  {analysis.steps
+                    .filter((s) => s.role !== 'recover')
+                    .map((s, i) => (
+                      <ResultRow key={i} result={s} />
+                    ))}
+                </View>
+              ) : (
+                <Txt v="small" style={{ marginTop: S.lg }}>
+                  {(act.sport ?? 'run') === 'run'
+                    ? 'Step-by-step results appear when the session is run as the workout on your watch.'
+                    : 'Synced from your watch.'}
+                </Txt>
+              )}
+            </Card>
+            <Txt v="small" style={{ marginTop: S.sm, marginLeft: S.xs }}>
+              Source: {act.source === 'demo' ? 'Demo watch' : [PROVIDER_LABEL[act.source], act.device].filter(Boolean).join(' ')}
+            </Txt>
+          </Section>
+        ) : null}
+
         <View style={styles.actions}>
           <ActionButton
             icon="check"
@@ -173,6 +232,8 @@ export default function WorkoutScreen() {
             }}
           />
         </View>
+        {view.plan.custom?.some((s) => s.id === workout.id) ? <OwnActions id={workout.id} date={workout.date} onDeleted={back} resync={resync} /> : null}
+
         {eased ? (
           <Note icon="feather">
             <Text style={styles.noteStrong}>Easier today: </Text>
@@ -227,47 +288,6 @@ export default function WorkoutScreen() {
           </Card>
         </Section>
 
-        {act && analysis ? (
-          <Section
-            title={act.sport === 'bike' ? 'Your ride' : act.sport === 'swim' ? 'Your swim' : 'Your run'}
-            right={<Icon name="check-circle" size={22} color={C.success} />}
-          >
-            <Card>
-              <View style={styles.runStats}>
-                <Metric value={(act.distanceM / 1000).toFixed(1)} unit="km" label="Distance" />
-                {act.sport === 'bike' ? (
-                  <Metric value={(3600 / analysis.avgPace).toFixed(1)} unit="km/h" label="Avg speed" />
-                ) : act.sport === 'swim' ? (
-                  <Metric value={formatPace(analysis.avgPace / 10)} unit="/100 m" label="Avg pace" />
-                ) : (
-                  <Metric value={formatPace(analysis.avgPace)} unit="/km" label="Avg pace" />
-                )}
-                <Metric value={formatClock(act.durationS)} label="Time" />
-                {act.avgHr ? <Metric value={String(act.avgHr)} unit="bpm" label="Avg HR" /> : null}
-              </View>
-              {analysis.lapsMatched && (act.sport ?? 'run') === 'run' ? (
-                <View style={styles.table}>
-                  <View style={styles.tr}>
-                    <Text style={[styles.th, { flex: 1.5 }]}>Step</Text>
-                    <Text style={styles.th}>Target</Text>
-                    <Text style={[styles.th, { textAlign: 'right' }]}>Actual</Text>
-                  </View>
-                  {analysis.steps
-                    .filter((s) => s.role !== 'recover')
-                    .map((s, i) => (
-                      <ResultRow key={i} result={s} />
-                    ))}
-                </View>
-              ) : (
-                <Txt v="small" style={{ marginTop: S.lg }}>
-                  {(act.sport ?? 'run') === 'run'
-                    ? 'Step-by-step results appear when the session is run as the workout on your watch.'
-                    : 'Synced from your watch.'}
-                </Txt>
-              )}
-            </Card>
-          </Section>
-        ) : null}
 
         {workout.date >= view.today && status !== 'completed' && status !== 'skipped' ? (
           <Section title={provider}>
@@ -310,6 +330,93 @@ export default function WorkoutScreen() {
   );
 }
 
+/** Own programs: edit, copy to another day, repeat weekly, delete. */
+function OwnActions({ id, date, onDeleted, resync }: { id: string; date: string; onDeleted: () => void; resync: () => void }) {
+  const router = useRouter();
+  const view = usePlanView()!;
+  const copySession = useAppStore((s) => s.copySession);
+  const deleteSession = useAppStore((s) => s.deleteSession);
+  const [sheet, setSheet] = useState<'copy' | 'repeat'>();
+  const [confirm, setConfirm] = useState(false);
+  const [done, setDone] = useState<string>();
+  const full = (d: string) => view.workoutsOn(d).length >= 2 || (!view.plan.profile.own && d >= view.plan.raceDate);
+  const copyTo = (dates: string[]) => {
+    const free = dates.filter((d) => !full(d));
+    copySession(id, free);
+    resync();
+    setSheet(undefined);
+    setDone(
+      free.length === 1
+        ? `Copied to ${formatLongDate(free[0])}.`
+        : `Copied to ${free.length} more weeks${free.length < dates.length ? ` (${dates.length - free.length} skipped: two sessions already)` : ''}.`,
+    );
+  };
+  return (
+    <View style={{ marginTop: S.lg }}>
+      <View style={styles.ownRow}>
+        <SmallAction icon="pencil-outline" label="Edit" onPress={() => router.push(`/build?id=${id}`)} />
+        <SmallAction icon="content-copy" label="Copy" onPress={() => setSheet('copy')} />
+        <SmallAction icon="calendar-sync-outline" label="Repeat weekly" onPress={() => setSheet('repeat')} />
+        <SmallAction
+          icon="trash-can-outline"
+          label={confirm ? 'Tap to delete' : 'Delete'}
+          danger={confirm}
+          onPress={() => {
+            if (!confirm) return setConfirm(true);
+            deleteSession(id);
+            resync();
+            onDeleted();
+          }}
+        />
+      </View>
+      {done ? <Note icon="check">{done}</Note> : null}
+      {sheet === 'copy' ? (
+        <DaySheet
+          open
+          onClose={() => setSheet(undefined)}
+          title="Copy to which day?"
+          initial={date}
+          minDate={view.plan.startDate}
+          isFull={full}
+          action="Copy here"
+          onPick={(d) => copyTo([d])}
+        />
+      ) : null}
+      <Sheet open={sheet === 'repeat'} onClose={() => setSheet(undefined)} title="Repeat every week for">
+        <View style={{ gap: S.sm }}>
+          {[2, 4, 8, 12].map((n) => (
+            <Button
+              key={n}
+              variant="secondary"
+              title={`${n} more weeks`}
+              onPress={() => copyTo(Array.from({ length: n }, (_, i) => addDays(date, 7 * (i + 1))))}
+            />
+          ))}
+        </View>
+      </Sheet>
+    </View>
+  );
+}
+
+function SmallAction({ icon, label, onPress, danger }: { icon: IconName; label: string; onPress: () => void; danger?: boolean }) {
+  return (
+    <Pressable
+      onPress={() => {
+        tick();
+        onPress();
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => [styles.small, danger && { backgroundColor: C.danger }, pressed && { opacity: 0.6 }]}
+    >
+      <Icon name={icon} size={18} color={danger ? '#fff' : C.ink} />
+      <Text style={[styles.smallText, danger && { color: '#fff' }]} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 /** One of the three round buttons under the header: mark as done, skip, not feeling 100%. */
 function ActionButton({
   icon,
@@ -346,6 +453,14 @@ function ActionButton({
   );
 }
 
+/** "Today · 16.50": when the run started, in the phone's own clock format. */
+function startedAt(act: CompletedActivity, today: ISODate): string {
+  const day = act.date === today ? 'Today' : act.date === addDays(today, -1) ? 'Yesterday' : formatShortDate(act.date);
+  // Built from parts: startTime is the watch's local time with no zone, so it must not be parsed as UTC.
+  const [h, m] = act.startTime.slice(11, 16).split(':').map(Number);
+  return `${day} · ${new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+}
+
 function Note({ icon, children }: { icon: IconName; children: ReactNode }) {
   return (
     <View style={styles.note}>
@@ -376,6 +491,7 @@ function ResultRow({ result }: { result: StepResult }) {
       <Text style={[styles.td, { flex: 1.5 }]} numberOfLines={1}>
         {result.label}
       </Text>
+      <Text style={[styles.td, styles.kmCol]}>{(result.distanceM / 1000).toFixed(2)}</Text>
       <Text style={[styles.td, { color: C.ink2 }]}>{result.target ? formatPace(result.target.target) : '–'}</Text>
       <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center' }}>
         <Text style={[styles.td, { flex: 0, color, fontFamily: F.bold }]}>{formatPace(result.actualPace)}</Text>
@@ -423,6 +539,9 @@ const styles = themed(() => StyleSheet.create({
     justifyContent: 'center',
   },
   actionLabel: { fontFamily: F.semibold, fontSize: 13, color: C.ink, textAlign: 'center', maxWidth: 104 },
+  ownRow: { flexDirection: 'row', gap: S.sm },
+  small: { flex: 1, alignItems: 'center', gap: 4, paddingVertical: S.sm, borderRadius: R.tile, backgroundColor: C.card },
+  smallText: { fontFamily: F.semibold, fontSize: 12, color: C.ink },
   note: { flexDirection: 'row', gap: S.sm, backgroundColor: C.card, borderRadius: R.tile, padding: S.md, marginTop: S.lg },
   noteText: { flex: 1, fontFamily: F.regular, fontSize: 14, lineHeight: 20, color: C.ink2 },
   noteStrong: { fontFamily: F.bold, color: C.ink },
@@ -430,9 +549,11 @@ const styles = themed(() => StyleSheet.create({
   zones: { flexDirection: 'row', flexWrap: 'wrap', gap: S.md, marginTop: S.lg },
   zoneKey: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   zoneDot: { width: 12, height: 12, borderRadius: 4 },
+  runHead: { flexDirection: 'row', alignItems: 'center', gap: S.lg, marginBottom: S.lg },
   runStats: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', rowGap: S.md },
   table: { marginTop: S.lg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line },
   tr: { flexDirection: 'row', alignItems: 'center', paddingVertical: 9 },
   th: { flex: 1, fontFamily: F.semibold, fontSize: 13, color: C.ink3 },
   td: { flex: 1, fontFamily: F.medium, fontSize: 15, color: C.ink },
+  kmCol: { flex: 0.8 },
 }));

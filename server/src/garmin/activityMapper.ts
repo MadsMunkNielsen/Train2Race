@@ -15,6 +15,7 @@ export interface GarminActivitySummary {
   distanceInMeters?: number;
   averageHeartRateInBeatsPerMinute?: number;
   maxHeartRateInBeatsPerMinute?: number;
+  deviceName?: string;
 }
 
 export interface GarminSample {
@@ -22,6 +23,8 @@ export interface GarminSample {
   totalDistanceInMeters?: number;
   heartRate?: number;
   timerDurationInSeconds?: number;
+  latitudeInDegree?: number;
+  longitudeInDegree?: number;
 }
 
 export interface GarminActivityDetails {
@@ -69,7 +72,27 @@ export function fromSummary(s: GarminActivitySummary): CompletedActivity {
     durationS: Math.round(s.durationInSeconds),
     avgHr: s.averageHeartRateInBeatsPerMinute,
     maxHr: s.maxHeartRateInBeatsPerMinute,
+    device: deviceLabel(s.deviceName),
   };
+}
+
+/** Garmin may send "forerunner965"; show "Forerunner 965". Names with spaces are kept as they are. */
+export function deviceLabel(name?: string): string | undefined {
+  if (!name || /^unknown$/i.test(name)) return undefined;
+  return /\s/.test(name) ? name : name.replace(/(\D)(\d)/, '$1 $2').replace(/^./, (c) => c.toUpperCase());
+}
+
+/** GPS track thinned to at most ~150 points (plenty for an outline), rounded to about a metre. */
+export function routeFromSamples(samples: GarminSample[]): [number, number][] | undefined {
+  const pts = [...samples]
+    .sort((a, b) => a.startTimeInSeconds - b.startTimeInSeconds)
+    .filter((p) => p.latitudeInDegree !== undefined && p.longitudeInDegree !== undefined);
+  if (pts.length < 2) return undefined;
+  const every = Math.ceil(pts.length / 150);
+  const r = (x: number) => Math.round(x * 1e5) / 1e5;
+  return pts
+    .filter((_, i) => i % every === 0 || i === pts.length - 1)
+    .map((p) => [r(p.latitudeInDegree!), r(p.longitudeInDegree!)]);
 }
 
 /** Value of the last sample at or before time t. */
@@ -121,5 +144,6 @@ export function lapsFromDetails(d: GarminActivityDetails): ActivityLap[] | undef
 export function fromDetails(d: GarminActivityDetails): CompletedActivity {
   const base = fromSummary({ ...d.summary, userId: d.userId, activityId: d.activityId ?? d.summary.activityId, summaryId: d.summaryId });
   const laps = lapsFromDetails(d);
-  return laps ? { ...base, laps } : base;
+  const route = routeFromSamples(d.samples ?? []);
+  return { ...base, ...(laps && { laps }), ...(route && { route }) };
 }

@@ -1,4 +1,4 @@
-import { formatKm, formatPace } from '@/engine';
+import { formatKm, formatPace, isRunSession } from '@/engine';
 import type { CompletedActivity, PlannedWorkout, TrainingPlan, WorkoutStep } from '@/engine';
 
 // Running plans are measured in km. Ironman plans mix swim metres, bike km and run km,
@@ -6,11 +6,12 @@ import type { CompletedActivity, PlannedWorkout, TrainingPlan, WorkoutStep } fro
 
 export const isTriPlan = (plan: Pick<TrainingPlan, 'profile'>) => plan.profile.program === 'tri';
 
-/** km for running plans, hours for Ironman plans. */
-export const amountOf = (plan: Pick<TrainingPlan, 'profile'>, w: PlannedWorkout) => (isTriPlan(plan) ? w.durationMin / 60 : w.distanceKm);
+/** km for running plans, hours for Ironman plans. A ride in a running plan adds no running km. */
+export const amountOf = (plan: Pick<TrainingPlan, 'profile'>, w: PlannedWorkout) =>
+  isTriPlan(plan) ? w.durationMin / 60 : isRunSession(w) ? w.distanceKm : 0;
 
 export const doneAmountOf = (plan: Pick<TrainingPlan, 'profile'>, act?: CompletedActivity) =>
-  act ? (isTriPlan(plan) ? act.durationS / 3600 : act.distanceM / 1000) : 0;
+  act ? (isTriPlan(plan) ? act.durationS / 3600 : (act.sport ?? 'run') === 'run' ? act.distanceM / 1000 : 0) : 0;
 
 export function formatHours(h: number): string {
   if (h < 1) return `${Math.round(h * 60)} min`;

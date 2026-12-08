@@ -442,8 +442,8 @@ export default function SettingsScreen() {
           <Section title="Plan">
             <Card style={{ paddingVertical: S.sm }}>
               <Row
-                label="Race"
-                value={`${plan.profile.eventName || (plan.profile.tri ? TRI_LABEL[plan.profile.tri.distance] : RACE_LABEL[plan.profile.goal])}, ${formatShortDate(plan.raceDate)}`}
+                label={plan.profile.own ? 'Program' : 'Race'}
+                value={plan.profile.own ? 'Own program' : `${plan.profile.eventName || (plan.profile.tri ? TRI_LABEL[plan.profile.tri.distance] : RACE_LABEL[plan.profile.goal])}, ${formatShortDate(plan.raceDate)}`}
               />
               <Row label="Level" value={LEVEL_LABEL[plan.profile.level]} />
               {plan.profile.tri ? (

@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { TabHeader } from '@/components/TabHeader';
 import { amountOf, amountText, isTriPlan } from '@/components/measure';
 import { MonthGrid, MonthHeader, monthStyles } from '@/components/Month';
-import { Card, Grad, Icon, TypeBadge, Txt, tick } from '@/components/ui';
+import { Button, Card, Grad, Icon, TypeBadge, Txt, tick } from '@/components/ui';
 import { headline } from '@/components/workout';
 import {
   RACE_LABEL,
@@ -152,6 +152,16 @@ export default function CalendarScreen() {
               </Txt>
             </View>
           )}
+          {selected >= today && selectedSessions.length < 2 && (plan.profile.own || selected < plan.raceDate) ? (
+            <Button
+              small
+              variant="secondary"
+              icon="plus"
+              title="Add session"
+              onPress={() => router.push(`/build?date=${selected}`)}
+              style={{ alignSelf: 'flex-start', marginTop: S.lg }}
+            />
+          ) : null}
         </Card>
 
         <View style={styles.legend}>

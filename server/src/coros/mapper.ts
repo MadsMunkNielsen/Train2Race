@@ -148,6 +148,7 @@ export function fromCorosRecord(rec: any, utcOffsetMin = 0): CompletedActivity |
   const start = toDate(pick(rec, ['startTime', 'startTimestamp', 'beginTime', 'date', 'happenDay']));
   if (!labelId || !start) return undefined;
   const offset = Number(pick(rec, ['startTimezone', 'timezoneOffset'])) || utcOffsetMin;
+  const device = pick(rec, ['deviceName', 'deviceModel']);
   const local = new Date(start.getTime() + offset * 60_000).toISOString();
   return {
     id: `coros-${labelId}`,
@@ -160,6 +161,8 @@ export function fromCorosRecord(rec: any, utcOffsetMin = 0): CompletedActivity |
     durationS: Math.round(seconds(pick(rec, ['totalTime', 'duration', 'workoutTime', 'movingTime']))),
     avgHr: pick(rec, ['avgHr', 'avgHeartRate', 'averageHeartRate']),
     maxHr: pick(rec, ['maxHr', 'maxHeartRate']),
+    // A numeric model code would read as nonsense after "COROS"; only a name is shown.
+    device: typeof device === 'string' && /[a-z]/i.test(device) ? device : undefined,
   };
 }
 
