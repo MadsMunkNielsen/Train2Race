@@ -10,8 +10,8 @@ import {
   diffDays,
   generatePlan,
   copySessions,
+  moveCustomSession,
   matchActivities,
-  simulateActivity, // PREVIEW (temporary)
   todayISO,
   withMoves,
   withEased,
@@ -46,10 +46,10 @@ export interface SyncRecord {
 export interface WatchState {
   /** Which watch platform: Garmin Connect or COROS. */
   provider: WatchProvider;
-  /** 'demo' simulates the watch locally; 'live' talks to the RunPlan server. */
+  /** 'demo' simulates the watch locally; 'live' talks to the Train2Race server. */
   mode: 'demo' | 'live';
   serverUrl: string;
-  /** Signed in to the RunPlan server (Sign in with Apple). Only used in 'live' mode. */
+  /** Signed in to the Train2Race server (Sign in with Apple). Only used in 'live' mode. */
   account?: Account;
   /** This phone has a device account from before Sign in with Apple, which must sign in once. */
   needsAppleSignIn?: boolean;
@@ -108,11 +108,14 @@ interface AppState {
   deleteSession(id: string): void;
   /** Copies of a session on other dates (copy to a day; repeat weekly). */
   copySession(id: string, dates: ISODate[]): void;
+  /** Own programs: moves a session to another day of its week (swapping with the session there). */
+  moveSession(id: string, date: ISODate): void;
   /** Copies every session of one week into another (copy last week). */
   copyWeek(fromMonday: ISODate, toMonday: ISODate): void;
 }
 
-const DEFAULT_SERVER = '';
+/** The Train2Race server. Fixed: the app never asks for it. */
+export const SERVER_URL = 'https://train2race.onrender.com';
 
 export type Appearance = 'system' | 'light' | 'dark';
 
@@ -132,7 +135,7 @@ export const useAppStore = create<AppState>()(
       done: {},
       indoor: {},
       suggestions: [],
-      watch: { provider: 'garmin', mode: 'demo', serverUrl: DEFAULT_SERVER, connected: false, autoSync: true, records: {} },
+      watch: { provider: 'garmin', mode: 'demo', serverUrl: SERVER_URL, connected: false, autoSync: true, records: {} },
       appearance: 'system',
 
       setAppearance(appearance) {
@@ -291,6 +294,10 @@ export const useAppStore = create<AppState>()(
         setCustom((get().planInput?.custom ?? []).filter((x) => x.id !== id));
       },
 
+      moveSession(id, date) {
+        const plan = get().plan;
+        if (plan) setCustom(moveCustomSession(plan, id, date));
+      },
       copySession(id, dates) {
         const list = get().planInput?.custom ?? [];
         const s = list.find((x) => x.id === id);
@@ -321,6 +328,7 @@ export const useAppStore = create<AppState>()(
       },
     }),
     {
+      // Kept from the app's working name: renaming it would lose every saved plan.
       name: 'runplan-state-v3',
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (s) => ({
@@ -337,6 +345,8 @@ export const useAppStore = create<AppState>()(
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<AppState>;
         const merged = { ...current, ...p };
+        // Older installs saved a typed address (or none): always use the Train2Race server.
+        if (p.watch) merged.watch = { ...p.watch, serverUrl: SERVER_URL };
         if (p.planInput) {
           merged.plan = generatePlan(p.planInput.profile, {
             adjustments: p.planInput.adjustments,
@@ -384,27 +394,7 @@ export function usePlanView(): PlanView | undefined {
   const today = todayISO();
   return useMemo(() => {
     if (!plan) return undefined;
-    // PREVIEW (temporary, dev builds only, never saved): a synced Garmin run for the Wed 9 Dec session,
-    // to see the done checkmark and the run card. Remove this block and the import above when done.
-    const previewOf = plan.workouts.find((w) => w.date === '2026-12-09' && w.slot !== 'pm');
-    const preview: CompletedActivity[] =
-      __DEV__ && previewOf
-        ? [
-            {
-              ...simulateActivity(previewOf, plan, { keySlowdown: 0, rand: () => 0.5 }),
-              id: 'preview-run',
-              source: 'garmin',
-              device: 'Forerunner 965',
-              startTime: '2026-12-09T16:50:00',
-              // A lumpy, not-quite-closed loop so the route trace and finish dot show.
-              route: Array.from({ length: 80 }, (_, i): [number, number] => {
-                const t = (i / 79) * 1.85 * Math.PI;
-                return [55.68 + 0.011 * Math.sin(t) + 0.002 * Math.sin(4 * t), 12.57 + 0.016 * Math.cos(t) + 0.003 * Math.cos(3 * t)];
-              }),
-            },
-          ]
-        : [];
-    const matches = matchActivities(plan.workouts, [...activities, ...preview]);
+    const matches = matchActivities(plan.workouts, activities);
     const byDate = new Map<ISODate, PlannedWorkout[]>();
     for (const w of plan.workouts) byDate.set(w.date, [...(byDate.get(w.date) ?? []), w]);
     return {

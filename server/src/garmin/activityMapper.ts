@@ -16,6 +16,10 @@ export interface GarminActivitySummary {
   averageHeartRateInBeatsPerMinute?: number;
   maxHeartRateInBeatsPerMinute?: number;
   deviceName?: string;
+  activeKilocalories?: number;
+  totalElevationGainInMeters?: number;
+  averageRunCadenceInStepsPerMinute?: number;
+  maxSpeedInMetersPerSecond?: number;
 }
 
 export interface GarminSample {
@@ -23,6 +27,7 @@ export interface GarminSample {
   totalDistanceInMeters?: number;
   heartRate?: number;
   timerDurationInSeconds?: number;
+  elevationInMeters?: number;
   latitudeInDegree?: number;
   longitudeInDegree?: number;
 }
@@ -73,7 +78,27 @@ export function fromSummary(s: GarminActivitySummary): CompletedActivity {
     avgHr: s.averageHeartRateInBeatsPerMinute,
     maxHr: s.maxHeartRateInBeatsPerMinute,
     device: deviceLabel(s.deviceName),
+    elevationGainM: s.totalElevationGainInMeters !== undefined ? Math.round(s.totalElevationGainInMeters) : undefined,
+    calories: s.activeKilocalories !== undefined ? Math.round(s.activeKilocalories) : undefined,
+    cadence: s.averageRunCadenceInStepsPerMinute !== undefined ? Math.round(s.averageRunCadenceInStepsPerMinute) : undefined,
+    maxSpeed: s.maxSpeedInMetersPerSecond,
   };
+}
+
+/** Distance, timer time, heart rate and elevation, thinned to at most ~300 points for the run's charts and splits. */
+export function seriesFromSamples(samples: GarminSample[]): CompletedActivity['series'] {
+  const pts = [...samples].sort((a, b) => a.startTimeInSeconds - b.startTimeInSeconds).filter((p) => p.totalDistanceInMeters !== undefined);
+  if (pts.length < 2) return undefined;
+  const t0 = pts[0].startTimeInSeconds;
+  const every = Math.ceil(pts.length / 300);
+  return pts
+    .filter((_, i) => i % every === 0 || i === pts.length - 1)
+    .map((p) => [
+      Math.round(p.totalDistanceInMeters!),
+      Math.round(p.timerDurationInSeconds ?? p.startTimeInSeconds - t0),
+      p.heartRate ?? null,
+      p.elevationInMeters !== undefined ? Math.round(p.elevationInMeters * 10) / 10 : null,
+    ]);
 }
 
 /** Garmin may send "forerunner965"; show "Forerunner 965". Names with spaces are kept as they are. */
@@ -145,5 +170,6 @@ export function fromDetails(d: GarminActivityDetails): CompletedActivity {
   const base = fromSummary({ ...d.summary, userId: d.userId, activityId: d.activityId ?? d.summary.activityId, summaryId: d.summaryId });
   const laps = lapsFromDetails(d);
   const route = routeFromSamples(d.samples ?? []);
-  return { ...base, ...(laps && { laps }), ...(route && { route }) };
+  const series = seriesFromSamples(d.samples ?? []);
+  return { ...base, ...(laps && { laps }), ...(route && { route }), ...(series && { series }) };
 }

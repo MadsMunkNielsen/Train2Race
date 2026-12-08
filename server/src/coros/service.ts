@@ -4,7 +4,7 @@ import type { FetchFn } from '../garmin/oauth.js';
 import type { CorosLink, PendingAuth, Store } from '../store.js';
 import type { CompletedActivity, PlannedWorkout } from '../types.js';
 import { McpAuthError, McpClient } from './mcp.js';
-import { corosDate, corosSport, fromCorosRecord, lapsFromCoros, recordsOf, toCorosCourse } from './mapper.js';
+import { corosDate, lapsFromCoros, parseSportRecords, toCorosCourse } from './mapper.js';
 import { corosAuthorizeUrl, corosClient, corosExchangeCode, corosRefresh } from './oauth.js';
 
 export class CorosNotConnected extends Error {}
@@ -12,6 +12,8 @@ export class CorosNotConnected extends Error {}
 const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 function extractId(r: any): string | undefined {
+  // Usually text, e.g. "idInPlan: 3".
+  if (typeof r === 'string') return r.match(/idInPlan\W+(\d+)/i)?.[1];
   for (const o of [r, r?.data, r?.result, r?.workout, r?.schedule]) {
     const v = o?.idInPlan ?? o?.id ?? o?.scheduleId ?? o?.workoutId;
     if (v !== undefined && v !== null && typeof v !== 'object') return String(v);
@@ -41,12 +43,12 @@ export class CorosService {
     const { codeVerifier, codeChallenge } = createPkce();
     const state = randomState();
     await this.store.putPending({ state, provider: 'coros', appUserId, codeVerifier, appRedirectUri, createdAt: this.now() });
-    return corosAuthorizeUrl(this.cfg, client, state, codeChallenge);
+    return corosAuthorizeUrl(client, state, codeChallenge);
   }
 
   async finishAuth(pending: PendingAuth, code: string): Promise<void> {
     const client = await corosClient(this.cfg, this.store, this.fetchFn);
-    const t = await corosExchangeCode(this.cfg, client, this.fetchFn, code, pending.codeVerifier, this.now());
+    const t = await corosExchangeCode(client, this.fetchFn, code, pending.codeVerifier, this.now());
     await this.store.putCorosLink({ appUserId: pending.appUserId, ...t, connectedAt: new Date(this.now()).toISOString() });
   }
 
@@ -58,7 +60,7 @@ export class CorosService {
   private async refresh(link: CorosLink): Promise<CorosLink> {
     if (!link.refreshToken) throw new CorosNotConnected('COROS sign-in expired. Connect COROS again.');
     const client = await corosClient(this.cfg, this.store, this.fetchFn);
-    const t = await corosRefresh(this.cfg, client, this.fetchFn, link.refreshToken, this.now());
+    const t = await corosRefresh(client, this.fetchFn, link.refreshToken, this.now());
     const next = { ...link, ...t, refreshToken: t.refreshToken ?? link.refreshToken };
     await this.store.putCorosLink(next);
     return next;
@@ -69,7 +71,8 @@ export class CorosService {
     let link = await this.store.getCorosLink(appUserId);
     if (!link) throw new CorosNotConnected('COROS is not connected');
     if (link.accessTokenExpiresAt <= this.now()) link = await this.refresh(link);
-    const open = (l: CorosLink) => new McpClient(this.cfg.coros.mcpUrl, l.accessToken, this.fetchFn, this.cfg.garmin.providerName);
+    const url = (await corosClient(this.cfg, this.store, this.fetchFn)).resource ?? this.cfg.coros.mcpUrl;
+    const open = (l: CorosLink) => new McpClient(url, l.accessToken, this.fetchFn, this.cfg.garmin.providerName);
     try {
       return await fn(open(link));
     } catch (e) {
@@ -81,7 +84,8 @@ export class CorosService {
 
   async upsertWorkout(appUserId: string, localId: string, workout: PlannedWorkout) {
     const course = toCorosCourse(workout, this.cfg.garmin.providerName);
-    const date = corosDate(workout.date, this.cfg.coros.dateFormat);
+    if (!course) return { externalId: 'not-sent', scheduleId: '', note: 'COROS does not take swim sessions from apps. Do this one from the Train2Race app.' };
+    const date = corosDate(workout.date);
     const existing = await this.store.getCorosWorkout(appUserId, localId);
     return this.withMcp(appUserId, async (mcp) => {
       let idInPlan: string;
@@ -109,23 +113,16 @@ export class CorosService {
       : {};
   }
 
-  /** Polls COROS for runs since a date, stores new ones (with laps) and returns all stored runs. */
-  async activities(appUserId: string, since: string): Promise<CompletedActivity[]> {
+  /** Polls COROS for runs since a date, stores new ones (with laps) and returns all stored runs. `utcOffsetMin`: the athlete's time zone. */
+  async activities(appUserId: string, since: string, utcOffsetMin = 0): Promise<CompletedActivity[]> {
     const bucket = `coros:${appUserId}`;
-    const today = ymd(this.now());
     const from = since > ymd(this.now() - 30 * 86_400_000) ? since : ymd(this.now() - 30 * 86_400_000);
     await this.withMcp(appUserId, async (mcp) => {
-      const result = await mcp.callTool('querySportRecords', {
-        startDate: corosDate(from, 'yyyyMMdd'),
-        endDate: corosDate(today, 'yyyyMMdd'),
-        sportTypeCodes: [65535],
-        limit: 50,
-      });
-      for (const rec of recordsOf(result).filter((r) => corosSport(r) !== undefined)) {
-        const act = fromCorosRecord(rec);
-        if (!act || (await this.store.hasActivity(bucket, act.id))) continue;
+      const text = await mcp.callTool('querySportRecords', { startDate: corosDate(from), limit: 50 });
+      for (const { labelId, sportType, activity: act } of parseSportRecords(text, utcOffsetMin)) {
+        if (await this.store.hasActivity(bucket, act.id)) continue;
         try {
-          const laps = lapsFromCoros(await mcp.callTool('queryActivityLapData', { labelId: rec.labelId, sportType: rec.sportType }));
+          const laps = lapsFromCoros(await mcp.callTool('queryActivityLapData', { labelId, sportType }));
           if (laps) act.laps = laps;
         } catch {
           // laps are optional

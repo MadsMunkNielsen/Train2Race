@@ -9,7 +9,7 @@ import { openTestStore, reopenTestStore } from './db.js';
 
 const dirs: string[] = [];
 const tempDir = () => {
-  const d = mkdtempSync(join(tmpdir(), 'runplan-db-'));
+  const d = mkdtempSync(join(tmpdir(), 'train2race-db-'));
   dirs.push(d);
   return d;
 };

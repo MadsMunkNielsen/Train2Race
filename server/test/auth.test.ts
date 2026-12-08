@@ -57,7 +57,7 @@ describe('Sign in with Apple', () => {
   let base = '';
   let store: Store;
   const cfg = loadConfig({
-    PUBLIC_BASE_URL: 'https://runplan.example.com',
+    PUBLIC_BASE_URL: 'https://train2race.example.com',
     GARMIN_CLIENT_ID: 'client',
     GARMIN_CLIENT_SECRET: 'secret',
     APPLE_TEAM_ID: 'TEAM123456',

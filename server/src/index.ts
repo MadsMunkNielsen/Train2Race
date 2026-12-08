@@ -7,7 +7,7 @@ const store = await Store.open({ url: cfg.database.url, dir: cfg.database.dataDi
 const app = createApp({ cfg, store });
 
 const server = app.listen(cfg.port, () => {
-  console.log(`RunPlan server on :${cfg.port} (public ${cfg.publicBaseUrl})`);
+  console.log(`Train2Race server on :${cfg.port} (public ${cfg.publicBaseUrl})`);
   console.log(cfg.database.url ? 'Database: Postgres (DATABASE_URL)' : `Database: embedded Postgres in ${cfg.database.dataDir}`);
   if (!cfg.database.encryptionKey) console.log('TOKEN_ENCRYPTION_KEY is not set: watch tokens are stored unencrypted.');
   if (cfg.devLogin) console.log('DEV_LOGIN=1: sign-in without Apple is enabled. Do not use this in production.');

@@ -61,6 +61,8 @@ export interface CorosClientReg {
   clientId: string;
   clientSecret?: string;
   redirectUri: string;
+  /** The MCP address tokens are issued for, from COROS's metadata. Missing in registrations made before it was stored. */
+  resource?: string;
   authorizationEndpoint: string;
   tokenEndpoint: string;
 }

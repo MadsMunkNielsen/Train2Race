@@ -146,6 +146,12 @@ export default function WorkoutScreen() {
             title={act.sport === 'bike' ? 'Your ride' : act.sport === 'swim' ? 'Your swim' : 'Your run'}
             right={<Icon name="check-circle" size={22} color={C.success} />}
           >
+            <Pressable
+              onPress={() => router.push(`/run/${workout.id}`)}
+              accessibilityRole="button"
+              accessibilityLabel="Open the details of this run"
+              style={({ pressed }) => pressed && { opacity: 0.85 }}
+            >
             <Card>
               <View style={styles.runHead}>
                 {act.route ? <RouteTrace route={act.route} /> : null}
@@ -155,6 +161,7 @@ export default function WorkoutScreen() {
                   </Txt>
                   <Txt v="small">{startedAt(act, view.today)}</Txt>
                 </View>
+                <Icon name="chevron-right" size={26} color={C.ink3} />
               </View>
               <View style={styles.runStats}>
                 <Metric value={(act.distanceM / 1000).toFixed(1)} unit="km" label="Distance" />
@@ -190,6 +197,7 @@ export default function WorkoutScreen() {
                 </Txt>
               )}
             </Card>
+            </Pressable>
             <Txt v="small" style={{ marginTop: S.sm, marginLeft: S.xs }}>
               Source: {act.source === 'demo' ? 'Demo watch' : [PROVIDER_LABEL[act.source], act.device].filter(Boolean).join(' ')}
             </Txt>

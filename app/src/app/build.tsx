@@ -540,7 +540,7 @@ const styles = themed(() =>
     stepper: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
     stepBtn: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: C.line, alignItems: 'center', justifyContent: 'center', backgroundColor: C.card },
     stepText: { fontFamily: F.bold, fontSize: 16, color: C.ink, minWidth: 36, textAlign: 'center' },
-    durInput: { fontFamily: F.bold, fontSize: 20, color: C.ink, minWidth: 64, textAlign: 'center', paddingVertical: 4 },
+    durInput: { fontFamily: F.bold, fontSize: 20, color: C.ink, width: 76, textAlign: 'center', paddingVertical: 4 },
     unit: { fontFamily: F.medium, fontSize: 15, color: C.ink2 },
     unitChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 30, borderRadius: R.pill, backgroundColor: C.fill },
     unitText: { fontFamily: F.semibold, fontSize: 14, color: C.ink },

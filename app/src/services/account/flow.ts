@@ -1,4 +1,4 @@
-// Account flows against the RunPlan server, with everything platform-specific passed in
+// Account flows against the Train2Race server, with everything platform-specific passed in
 // (fetch, Apple's sign-in sheet, where the session token is kept), so they can be tested.
 //
 // Sign in with Apple:
@@ -63,7 +63,7 @@ async function call<T>(deps: AccountDeps, serverUrl: string, path: string, init:
       },
     });
   } catch {
-    throw new AccountError(`Can't reach the server at ${clean(serverUrl)}. Check the address and your connection.`, 'network');
+    throw new AccountError(`Can't reach the server at ${clean(serverUrl)}. Check your internet connection and try again.`, 'network');
   }
   if (!res.ok) {
     let body: { error?: string; code?: string } = {};

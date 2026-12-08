@@ -166,6 +166,7 @@ export default function PlanScreen() {
 function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanView; filter: TypeFilter; current: boolean }) {
   const router = useRouter();
   const setMoves = useAppStore((s) => s.setMoves);
+  const moveSession = useAppStore((s) => s.moveSession);
   const copyWeek = useAppStore((s) => s.copyWeek);
   const own = !!view.plan.profile.own;
   const connected = useAppStore((s) => s.watch.connected);
@@ -180,8 +181,7 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
   const days = Array.from({ length: 7 }, (_, i) => addDays(week.startDate, i)).filter(
     (d) => d >= plan.startDate && d <= plan.raceDate,
   );
-  // Own programs move sessions by editing them, not by rearranging.
-  const movable = !own && workouts.some((w) => w.type !== 'race' && w.slot !== 'pm' && w.date >= today);
+  const movable = workouts.some((w) => w.type !== 'race' && w.slot !== 'pm' && w.date >= today);
   const prevMonday = addDays(week.startDate, -7);
   const lastWeek = (plan.custom ?? []).filter((s) => s.date >= prevMonday && s.date < week.startDate);
   const pickedWorkout = workouts.find((w) => w.id === picked);
@@ -205,7 +205,9 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
   const moveTo = (w: PlannedWorkout, date: ISODate) => {
     if (!canMoveTo(plan, w, date, today)) return;
     tick();
-    setMoves(moveWorkout(plan, w.id, date));
+    // Own programs move the session itself; generated plans keep a move that survives rebuilds.
+    if (own) moveSession(w.id, date);
+    else setMoves(moveWorkout(plan, w.id, date));
     setPicked(undefined);
     if (connected) syncWatch().catch(() => undefined);
   };

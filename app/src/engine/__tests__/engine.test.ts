@@ -42,7 +42,8 @@ import { formatGain } from '../format';
 import { canEase, fewerReps } from '../ease';
 import { hasRun, speedKmh, sportKm, treadmillVersion } from '../treadmill';
 import { validateProfile, withEased } from '../planGenerator';
-import { copySessions, namedTargets, ownSports, ownTargets, templates } from '../custom';
+import { hrZones, kmSplits, paceCurve } from '../runStats';
+import { copySessions, moveCustomSession, namedTargets, ownSports, ownTargets, templates } from '../custom';
 
 const baseProfile: UserProfile = {
   goal: 'half',
@@ -1123,6 +1124,10 @@ describe('own programs', () => {
     expect(a.subtitle).toBe('6 × 800 m');
     expect(p.weeks[0].targetKm).toBe(Math.round(a.distanceKm)); // the ride is not running km
     // Easing a session keeps the built sessions.
+    // Rearranging moves the session itself and swaps with the main session of the target day.
+    const moved = moveCustomSession(p, 'c', '2027-01-19');
+    expect(moved.find((x) => x.id === 'c')!.date).toBe('2027-01-19');
+    expect(moveCustomSession(p, 'c', '2026-12-09').map((x) => [x.id, x.date])).toEqual([['a', '2027-01-20'], ['b', '2026-12-09'], ['c', '2026-12-09']]);
     const eased = withEased(p, 'a', true);
     expect(eased.workouts).toHaveLength(3);
     expect(eased.workouts[0].eased).toBeDefined();
@@ -1148,5 +1153,31 @@ describe('extra sessions on a generated plan', () => {
     expect(withEased(p, run.id, true).workouts.some((w) => w.id === 'x1')).toBe(true);
     // Rides can be added to a running plan with rides; Ironman plans offer every sport.
     expect(ownSports({ ...baseProfile, crossRides: { perWeek: 1, rideSpeed: 25, weeklyKm: 0, longestKm: 0 } })).toEqual(['run', 'bike']);
+  });
+});
+
+describe('run details', () => {
+  // 2.5 km: the first km at 5:00, the second at 4:00, then 500 m at 6:00 /km; heart rate climbs.
+  const series: [number, number, number | null, number | null][] = [];
+  for (let d = 0; d <= 2500; d += 100) {
+    const t = d <= 1000 ? d * 0.3 : d <= 2000 ? 300 + (d - 1000) * 0.24 : 540 + (d - 2000) * 0.36;
+    series.push([d, t, d < 1000 ? 120 : d < 2000 ? 165 : 185, 10]);
+  }
+
+  it('splits per km, with the part left over', () => {
+    expect(kmSplits(series).map((s) => [s.label, Math.round(s.pace)])).toEqual([['1', 300], ['2', 240], ['0.50', 360]]);
+  });
+
+  it('draws pace over the last 200 m', () => {
+    const curve = paceCurve(series);
+    expect(Math.round(curve.find((p) => p.km === 0.8)!.pace!)).toBe(300);
+    expect(Math.round(curve.find((p) => p.km === 1.8)!.pace!)).toBe(240);
+  });
+
+  it('counts time in heart-rate zones from the max heart rate', () => {
+    const z = hrZones(series, 200); // zones start at 120, 140, 160, 180
+    expect(z.map((x) => x.low)).toEqual([0, 120, 140, 160, 180]);
+    expect(z.map((x) => Math.round(x.seconds))).toEqual([0, 270, 0, 246, 204]);
+    expect(z.reduce((a, x) => a + x.share, 0)).toBeCloseTo(1);
   });
 });

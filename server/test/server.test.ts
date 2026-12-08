@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
-import { deviceLabel, lapsFromDetails, routeFromSamples } from '../src/garmin/activityMapper.js';
+import { deviceLabel, lapsFromDetails, routeFromSamples, seriesFromSamples, fromSummary } from '../src/garmin/activityMapper.js';
 import { speedFromPace, toGarminWorkout } from '../src/garmin/workoutMapper.js';
 import type { GarminRepeatStep, GarminStep } from '../src/garmin/workoutMapper.js';
 import type { Store } from '../src/store.js';
@@ -36,14 +36,14 @@ const intervals: PlannedWorkout = {
 describe('Training API workout mapping', () => {
   it('sends heart-rate ranges in bpm instead of the pace when the runner chose heart rate', () => {
     const easy = { kind: 'step' as const, role: 'run' as const, zone: 'easy', label: 'Easy', duration: { kind: 'distance' as const, meters: 8000 }, pace: { target: 330, fast: 325, slow: 335 }, hr: { low: 124, high: 148 } };
-    const out = toGarminWorkout({ ...intervals, blocks: [easy] }, 'RunPlan');
+    const out = toGarminWorkout({ ...intervals, blocks: [easy] }, 'Train2Race');
     expect(out.segments[0].steps[0]).toMatchObject({ targetType: 'HEART_RATE', targetValueLow: 124, targetValueHigh: 148 });
   });
 
   it('maps rides with power targets, pool swims, and bricks as multi-sport', () => {
     const ride = { kind: 'step' as const, sport: 'bike' as const, role: 'work' as const, zone: 'pRace', label: 'Race power', duration: { kind: 'distance' as const, meters: 15000 }, power: { target: 185, low: 180, high: 190 } };
     const run = { kind: 'step' as const, sport: 'run' as const, role: 'work' as const, zone: 'marathon', label: 'Run off the bike', duration: { kind: 'distance' as const, meters: 5000 }, pace: { target: 315, fast: 310, slow: 320 } };
-    const brick = toGarminWorkout({ ...intervals, title: '60 km ride + 5 km run', blocks: [ride, run] }, 'RunPlan');
+    const brick = toGarminWorkout({ ...intervals, title: '60 km ride + 5 km run', blocks: [ride, run] }, 'Train2Race');
     expect(brick.sport).toBe('MULTI_SPORT');
     expect(brick.segments.map((x) => x.sport)).toEqual(['CYCLING', 'RUNNING']);
     expect(brick.segments[0].steps[0]).toMatchObject({ targetType: 'POWER', targetValueLow: 180, targetValueHigh: 190 });
@@ -57,7 +57,7 @@ describe('Training API workout mapping', () => {
           ] },
         ],
       },
-      'RunPlan',
+      'Train2Race',
     );
     expect(swim.sport).toBe('LAP_SWIMMING');
     expect(swim.segments[0]).toMatchObject({ poolLength: 25, poolLengthUnit: 'METER' });
@@ -66,7 +66,7 @@ describe('Training API workout mapping', () => {
     expect(rep.steps[1]).toMatchObject({ intensity: 'REST', durationType: 'TIME', durationValue: 20 });
   });
 
-  const g = toGarminWorkout(intervals, 'RunPlan');
+  const g = toGarminWorkout(intervals, 'Train2Race');
   const steps = g.segments[0].steps;
 
   it('builds one running segment with warm-up, repeat and cool-down', () => {
@@ -129,6 +129,31 @@ describe('laps from activity details', () => {
     expect(deviceLabel('Forerunner 965')).toBe('Forerunner 965');
     expect(deviceLabel('unknown')).toBeUndefined();
   });
+
+  it('keeps a thinned series for the charts, and the summary stats', () => {
+    const samples = Array.from({ length: 1200 }, (_, i) => ({
+      startTimeInSeconds: 1000 + i,
+      timerDurationInSeconds: i,
+      totalDistanceInMeters: i * 3.3333,
+      heartRate: 140 + (i % 20),
+      ...(i % 2 === 0 && { elevationInMeters: 10.04 + i / 100 }),
+    }));
+    const series = seriesFromSamples(samples)!;
+    expect(series.length).toBeLessThanOrEqual(301);
+    expect(series[0]).toEqual([0, 0, 140, 10]);
+    expect(series.at(-1)).toEqual([3997, 1199, 159, null]); // the last sample is always kept
+    expect(seriesFromSamples([{ startTimeInSeconds: 1 }])).toBeUndefined();
+    const a = fromSummary({
+      userId: 'u',
+      startTimeInSeconds: 0,
+      durationInSeconds: 2381,
+      activeKilocalories: 631.4,
+      totalElevationGainInMeters: 33.2,
+      averageRunCadenceInStepsPerMinute: 171.3,
+      maxSpeedInMetersPerSecond: 5.43,
+    });
+    expect(a).toMatchObject({ calories: 631, elevationGainM: 33, cadence: 171, maxSpeed: 5.43 });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -181,7 +206,7 @@ describe('server with a fake Garmin', () => {
     DEV_LOGIN: '1',
     GARMIN_CLIENT_ID: 'client',
     GARMIN_CLIENT_SECRET: 'secret',
-    PUBLIC_BASE_URL: 'https://runplan.example.com',
+    PUBLIC_BASE_URL: 'https://train2race.example.com',
     GARMIN_WEBHOOK_TOKEN: 'hook',
   } as NodeJS.ProcessEnv);
 
@@ -225,7 +250,7 @@ describe('server with a fake Garmin', () => {
     const u = new URL(authorizeUrl);
     expect(u.origin + u.pathname).toBe('https://connect.garmin.com/oauth2Confirm');
     expect(u.searchParams.get('code_challenge_method')).toBe('S256');
-    expect(u.searchParams.get('redirect_uri')).toBe('https://runplan.example.com/garmin/oauth/callback');
+    expect(u.searchParams.get('redirect_uri')).toBe('https://train2race.example.com/garmin/oauth/callback');
     lastChallenge = u.searchParams.get('code_challenge')!;
 
     const cb = await fetch(`${base}/garmin/oauth/callback?code=the-code&state=${u.searchParams.get('state')}`, { redirect: 'manual' });

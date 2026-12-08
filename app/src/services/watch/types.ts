@@ -24,7 +24,7 @@ export interface PushResult {
 
 /**
  * Everything the app needs from a watch platform. The live implementation
- * talks to the RunPlan server (which holds the Garmin / COROS tokens); the
+ * talks to the Train2Race server (which holds the Garmin / COROS tokens); the
  * demo implementation simulates a watch on-device.
  */
 export interface WatchClient {

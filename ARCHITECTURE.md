@@ -1,4 +1,4 @@
-# RunPlan: architecture and decisions (updated 8 Dec 2026, V6)
+# Train2Race: architecture and decisions (updated 9 Dec 2026, v0.1)
 
 ## Stack
 - **App:** Expo SDK 58 / React Native 0.88 / TypeScript, Expo Router, zustand persisted to AsyncStorage (key `runplan-state-v3`). This is the same stack Runna's iPhone app uses (React Native + TypeScript). It runs on iPhone via Expo Go without a Mac.
@@ -6,7 +6,7 @@
   - Other screens: onboarding, workout/[id], guide/[type], settings modal.
   - Gesture Handler 3 (hooks API: `usePanGesture` + `GestureDetector`) for drag-and-drop; `expo-apple-authentication` for Sign in with Apple.
 - **Server:** Node 22 + Express 5 + TypeScript on **Postgres**: a hosted Postgres through `pg` when `DATABASE_URL` is set, otherwise an embedded Postgres (PGlite, WebAssembly) in `DATA_DIR`. Same SQL for both. `jose` checks Apple tokens.
-- Brand: TRAIN2RACE logo files in `app/assets/brand/` (black icon, white icon, T2R wordmark). The code and README still use the working name "RunPlan". No Runna branding or assets.
+- Brand: TRAIN2RACE logo files in `app/assets/brand/` (black icon, white icon, T2R wordmark). The app is called Train2Race (version 0.1). A few identifiers keep the working name "runplan" because changing them would break things: the bundle id `com.example.runplan` (Apple sign-in on the server), the `runplan://` link scheme (watch sign-in returns there), the EAS slug and the storage keys (saved plans). No Runna branding or assets.
 
 ## Product decisions
 ### From draft 2 feedback
@@ -217,4 +217,4 @@ Server routes are `/v1/watch/{garmin|coros}/status|connect`, `DELETE /v1/watch/{
 - Push notifications when new activities arrive.
 - Calculator: temperature/altitude adjustments, if wanted.
 - Optional real filmed clips per workout type in the guides.
-- Rename the app, bundle id (`com.example.runplan`) and home-screen icon to TRAIN2RACE if wanted.
+- Move the bundle id to a Train2Race one (and the server's `APPLE_AUDIENCES` with it) before an App Store release.

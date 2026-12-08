@@ -1,61 +1,51 @@
 import type { ActivityLap, CompletedActivity, PlannedWorkout, Sport, WorkoutBlock, WorkoutStep } from '../types.js';
 
-// COROS formats.
-//
-// COROS documents its MCP tools (createScheduledWorkout, querySportRecords,
-// queryActivityLapData, ...) but not the exact field layout of a workout
-// ("course") or of activity records. The course below follows the published
-// outline (name, sport, sections with training targets); confirm it against
-// the live schema with `npm run coros:schema` once an account is connected,
-// and adjust only this file. Activity parsing reads several likely field
-// names so it keeps working if COROS renames a field.
+// COROS formats, as the official MCP takes and returns them. The course layout
+// and the text of querySportRecords were checked against a live account by the
+// ai-running-coach project (pushed, read back identically, shown on the watch):
+// github.com/mmornati/ai-running-coach, skills/coros-workout-scheduling and docs/coros.md.
 
+/** A plain step: sectionType 1 warm-up · 2 training · 3 recovery · 4 cool-down; targetType 1 metres · 2 seconds. */
 export interface CorosSection {
-  type: 'warmup' | 'training' | 'recovery' | 'cooldown' | 'repeat';
-  name?: string;
-  /** metres */
-  distance?: number;
-  /** seconds, for timed steps */
-  time?: number;
-  /** Pace target, seconds per km or per 100 m (from = slower end, to = faster end), or power in watts. */
-  target?:
-    | { type: 'pace'; unit: 'sec_per_km' | 'sec_per_100m'; from: number; to: number }
-    | { type: 'power'; unit: 'watt'; from: number; to: number }
-    | { type: 'heart_rate'; unit: 'bpm'; from: number; to: number };
-  repeat?: number;
-  sections?: CorosSection[];
+  sectionType: 1 | 2 | 3 | 4;
+  targetType: 1 | 2;
+  targetValue: number;
+  /** 1 heart rate (bpm) · 2 pace (s/km, slow → fast) · 4 power (W). */
+  intensityType?: 1 | 2 | 4;
+  intensityValueStart?: number;
+  intensityValueEnd?: number;
 }
 
-/**
- * COROS workout sport types. Running is 1; cycling (2) and pool swimming (3) are our reading of the
- * tool guide and must be confirmed with coros:schema. Multi-sport sessions (bricks) go as cycling
- * courses with the run as the last section.
- */
-export const COROS_SPORT: Record<Sport, number> = { run: 1, bike: 2, swim: 3 };
+/** Repeats of 1–20, no nesting; its steps may only be training (2) or recovery (3). */
+export interface CorosGroup {
+  intervalGroup: true;
+  repeats: number;
+  sets: CorosSection[];
+}
 
 export interface CorosCourse {
-  name: string;
-  sportType: number;
-  overview: string;
-  sections: CorosSection[];
+  /** 1 running · 2 cycling. COROS takes no swim (or strength) sessions from apps. */
+  sportType: 1 | 2;
+  courseName: string;
+  courseDescription: string;
+  sections: (CorosSection | CorosGroup)[];
 }
 
-const TYPE: Record<WorkoutStep['role'], CorosSection['type']> = {
-  warmup: 'warmup',
-  cooldown: 'cooldown',
-  recover: 'recovery',
-  work: 'training',
-  run: 'training',
-};
+const SECTION: Record<WorkoutStep['role'], CorosSection['sectionType']> = { warmup: 1, work: 2, run: 2, recover: 3, cooldown: 4 };
 
-function section(s: WorkoutStep): CorosSection {
-  const out: CorosSection = { type: TYPE[s.role], name: s.label.slice(0, 30) };
-  if (s.duration.kind === 'distance') out.distance = s.duration.meters;
-  else out.time = s.duration.seconds; // timed step, e.g. a walking rest
-  if (s.power) out.target = { type: 'power', unit: 'watt', from: s.power.low, to: s.power.high };
-  else if (s.hr) out.target = { type: 'heart_rate', unit: 'bpm', from: s.hr.low, to: s.hr.high };
-  else if (s.swim) out.target = { type: 'pace', unit: 'sec_per_100m', from: s.swim.slow, to: s.swim.fast };
-  else if (s.pace) out.target = { type: 'pace', unit: 'sec_per_km', from: s.pace.slow, to: s.pace.fast };
+const clampInt = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(v)));
+
+function section(s: WorkoutStep, sport: 1 | 2, inGroup: boolean): CorosSection {
+  let sectionType = SECTION[s.role];
+  if (inGroup && sectionType !== 3) sectionType = 2;
+  const out: CorosSection =
+    s.duration.kind === 'distance'
+      ? { sectionType, targetType: 1, targetValue: Math.max(1, Math.round(s.duration.meters)) }
+      : { sectionType, targetType: 2, targetValue: Math.max(1, Math.round(s.duration.seconds)) };
+  if (s.power) Object.assign(out, { intensityType: 4, intensityValueStart: clampInt(s.power.low, 10, 2000), intensityValueEnd: clampInt(s.power.high, 10, 2000) });
+  else if (s.hr) Object.assign(out, { intensityType: 1, intensityValueStart: clampInt(s.hr.low, 30, 240), intensityValueEnd: clampInt(s.hr.high, 30, 240) });
+  // Cycling courses take no pace (a brick's run leg goes by feel).
+  else if (s.pace && sport === 1) Object.assign(out, { intensityType: 2, intensityValueStart: clampInt(s.pace.slow, 120, 1499), intensityValueEnd: clampInt(s.pace.fast, 120, 1499) });
   return out;
 }
 
@@ -67,112 +57,100 @@ export function mainSport(w: PlannedWorkout): Sport {
   return sports.has('swim') ? 'swim' : 'run';
 }
 
-export function toCorosCourse(w: PlannedWorkout, provider: string): CorosCourse {
-  const map = (b: WorkoutBlock): CorosSection =>
-    b.kind === 'step' ? section(b) : { type: 'repeat', repeat: b.count, sections: b.steps.map(section) };
+/** The COROS course for a workout, or undefined for a swim (COROS can't take one from an app). */
+export function toCorosCourse(w: PlannedWorkout, provider: string): CorosCourse | undefined {
+  const main = mainSport(w);
+  if (main === 'swim') return undefined;
+  const sport = main === 'bike' ? 2 : 1;
+  const sections = w.blocks.flatMap((b: WorkoutBlock): (CorosSection | CorosGroup)[] => {
+    if (b.kind === 'step') return [section(b, sport, false)];
+    const sets = b.steps.map((s) => section(s, sport, true));
+    // More than 20 repeats go as several groups.
+    const groups: CorosGroup[] = [];
+    for (let left = b.count; left > 0; left -= 20) groups.push({ intervalGroup: true, repeats: Math.min(20, left), sets });
+    return groups;
+  });
   return {
-    name: w.title.replace(/\u00A0/g, ' ').slice(0, 40),
-    sportType: COROS_SPORT[mainSport(w)],
-    overview: `${w.subtitle} · ${provider}`.slice(0, 200),
-    sections: w.blocks.map(map),
+    sportType: sport,
+    courseName: w.title.replace(/\u00A0/g, ' ').slice(0, 100),
+    courseDescription: `${w.subtitle || w.title} · ${provider}`.replace(/\u00A0/g, ' '),
+    sections,
   };
 }
 
-/** COROS dates: yyyyMMdd by default. */
-export function corosDate(iso: string, format: 'yyyyMMdd' | 'yyyy-MM-dd'): string {
-  return format === 'yyyyMMdd' ? iso.replace(/-/g, '') : iso;
-}
+/** COROS dates are yyyyMMdd. */
+export const corosDate = (iso: string) => iso.replace(/-/g, '');
 
 // ---------------------------------------------------------------------------
 // Activities
 
-const pick = (o: any, keys: string[]): any => {
-  for (const k of keys) if (o?.[k] !== undefined && o[k] !== null) return o[k];
+/** Activity sport codes: 100 run, 101 treadmill, 102 trail, 103 track; 200s cycling; 300s swimming (104 hike etc. are skipped). */
+export function corosSport(code: number): Sport | undefined {
+  if (code >= 100 && code <= 103) return 'run';
+  if (code >= 200 && code < 300) return 'bike';
+  if (code >= 300 && code < 400) return 'swim';
   return undefined;
-};
-
-/** Finds the array of records in a tool result, whatever it is wrapped in. */
-export function recordsOf(result: any): any[] {
-  if (Array.isArray(result)) return result;
-  for (const k of ['records', 'list', 'dataList', 'data', 'items', 'activities', 'laps', 'lapList']) {
-    const v = result?.[k];
-    if (Array.isArray(v)) return v;
-    if (v && typeof v === 'object') {
-      const inner = recordsOf(v);
-      if (inner.length) return inner;
-    }
-  }
-  return [];
 }
 
-export function isCorosRun(rec: any): boolean {
-  return corosSport(rec) === 'run';
+export interface CorosRecord {
+  labelId: string;
+  sportType: number;
+  activity: CompletedActivity;
+}
+
+const hms = (s: string) => s.split(':').reduce((t, p) => t * 60 + Number(p), 0);
+
+/**
+ * Reads the text of querySportRecords: one entry per activity, e.g.
+ *   1. Outdoor Run — 2026-09-27
+ *      Time Window: startTimestamp=1790000000 | endTimestamp=1790003600
+ *      Duration: 1:00:00 | Distance: 9.00 km
+ *      LabelId: 900000000000000001 | SportType: 100
+ * LabelId has 18 digits, so it stays a string. `utcOffsetMin` is the athlete's offset, for the local start time.
+ */
+export function parseSportRecords(text: string, utcOffsetMin = 0): CorosRecord[] {
+  const out: CorosRecord[] = [];
+  for (const entry of String(text).split(/\n(?=\s*\d+\.\s)/)) {
+    const head = entry.match(/^\s*\d+\.\s+(.*?)\s+[—–-]\s+(\d{4}-\d{2}-\d{2})\s*$/m);
+    const ids = entry.match(/LabelId:\s*(\d+)\s*\|\s*SportType:\s*(\d+)/i);
+    if (!head || !ids) continue;
+    const sport = corosSport(Number(ids[2]));
+    if (!sport) continue;
+    const startTs = Number(entry.match(/startTimestamp=(\d+)/)?.[1]);
+    const endTs = Number(entry.match(/endTimestamp=(\d+)/)?.[1]);
+    const local = startTs ? new Date((startTs + utcOffsetMin * 60) * 1000).toISOString().slice(0, 19) : `${head[2]}T00:00:00`;
+    const dur = entry.match(/Duration:\s*([\d:]+)/i)?.[1];
+    const dist = entry.match(/Distance:\s*([\d.,]+)\s*(km|m)\b/i);
+    const hr = entry.match(/(?:Average Heart Rate|Avg\.? ?(?:Heart Rate|HR))\s*:\s*(\d+)/i)?.[1];
+    out.push({
+      labelId: ids[1],
+      sportType: Number(ids[2]),
+      activity: {
+        id: `coros-${ids[1]}`,
+        source: 'coros',
+        sport,
+        name: entry.match(/Location:\s*(.+)/)?.[1].trim() || head[1],
+        startTime: local,
+        // COROS dates each activity in the account's own time zone.
+        date: head[2],
+        distanceM: dist ? Math.round(Number(dist[1].replace(',', '.')) * (dist[2].toLowerCase() === 'km' ? 1000 : 1)) : 0,
+        durationS: dur ? hms(dur) : endTs && startTs ? endTs - startTs : 0,
+        avgHr: hr ? Number(hr) : undefined,
+      },
+    });
+  }
+  return out;
 }
 
 /**
- * Sport of a COROS record. COROS sport codes: 100s running (run, indoor, trail, track),
- * 200s cycling (road, indoor), 300s swimming (pool, open water). Not published in full: check with coros:schema.
+ * Laps from queryActivityLapData: lapGroups of several kinds (type 10 per km, 2 the
+ * workout's steps, 11 per 5 km, -1 total). Only the steps line up with the plan.
+ * Distances are in centimetres.
  */
-export function corosSport(rec: any): Sport | undefined {
-  const name = String(pick(rec, ['sportName', 'sport', 'name', 'mode']) ?? '').toLowerCase();
-  const code = Number(pick(rec, ['sportType', 'sportTypeCode']));
-  if (/run/.test(name) || (code >= 100 && code < 110)) return 'run';
-  if (/bike|cycl|ride/.test(name) || (code >= 200 && code < 300)) return 'bike';
-  if (/swim/.test(name) || (code >= 300 && code < 400)) return 'swim';
-  return undefined;
-}
-
-function toDate(v: any): Date | undefined {
-  if (v === undefined) return undefined;
-  if (typeof v === 'number') return new Date(v > 1e12 ? v : v * 1000);
-  const s = String(v);
-  if (/^\d{8}$/.test(s)) return new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T00:00:00Z`);
-  const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? undefined : d;
-}
-
-/** Normalises a distance to metres (COROS reports metres or centimetres). */
-function metres(v: any): number {
-  const n = Number(v) || 0;
-  return n > 200_000 ? n / 100 : n;
-}
-
-/** Normalises a duration to seconds (COROS reports seconds or hundredths). */
-function seconds(v: any): number {
-  const n = Number(v) || 0;
-  return n > 200_000 ? n / 100 : n;
-}
-
-export function fromCorosRecord(rec: any, utcOffsetMin = 0): CompletedActivity | undefined {
-  const labelId = pick(rec, ['labelId', 'id', 'workoutId']);
-  const start = toDate(pick(rec, ['startTime', 'startTimestamp', 'beginTime', 'date', 'happenDay']));
-  if (!labelId || !start) return undefined;
-  const offset = Number(pick(rec, ['startTimezone', 'timezoneOffset'])) || utcOffsetMin;
-  const device = pick(rec, ['deviceName', 'deviceModel']);
-  const local = new Date(start.getTime() + offset * 60_000).toISOString();
-  return {
-    id: `coros-${labelId}`,
-    source: 'coros',
-    sport: corosSport(rec) ?? 'run',
-    name: pick(rec, ['name', 'title']),
-    startTime: local.slice(0, 19),
-    date: local.slice(0, 10),
-    distanceM: Math.round(metres(pick(rec, ['distance', 'totalDistance', 'distanceInMeters']))),
-    durationS: Math.round(seconds(pick(rec, ['totalTime', 'duration', 'workoutTime', 'movingTime']))),
-    avgHr: pick(rec, ['avgHr', 'avgHeartRate', 'averageHeartRate']),
-    maxHr: pick(rec, ['maxHr', 'maxHeartRate']),
-    // A numeric model code would read as nonsense after "COROS"; only a name is shown.
-    device: typeof device === 'string' && /[a-z]/i.test(device) ? device : undefined,
-  };
-}
-
 export function lapsFromCoros(result: any): ActivityLap[] | undefined {
-  const laps = recordsOf(result)
-    .map((l) => ({
-      distanceM: Math.round(metres(pick(l, ['distance', 'lapDistance', 'totalDistance']))),
-      durationS: Math.round(seconds(pick(l, ['time', 'duration', 'lapTime', 'totalTime']))),
-      avgHr: pick(l, ['avgHr', 'avgHeartRate']),
-    }))
-    .filter((l) => l.durationS > 0);
+  const group = (result?.lapGroups ?? []).find((g: any) => Number(g?.type) === 2);
+  const laps = (group?.laps ?? [])
+    .map((l: any) => ({ distanceM: Math.round((Number(l.distance) || 0) / 100), durationS: Math.round(Number(l.time) || 0), avgHr: l.avgHr || undefined }))
+    .filter((l: ActivityLap) => l.durationS > 0);
   return laps.length >= 2 ? laps : undefined;
 }

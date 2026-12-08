@@ -83,7 +83,6 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [serverUrl, setServerUrl] = useState(watch.serverUrl);
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [confirmAccountDelete, setConfirmAccountDelete] = useState(false);
   const setRunTargets = useAppStore((s) => s.setRunTargets);
@@ -113,20 +112,10 @@ export default function SettingsScreen() {
     }
   };
 
-  /** The server address is saved before signing in, since the account lives on that server. */
-  const saveServer = () => {
-    if (!serverUrl.trim()) throw new Error('Enter your RunPlan server address first.');
-    if (serverUrl.trim() !== watch.serverUrl) setWatch({ serverUrl: serverUrl.trim(), account: undefined });
-  };
-
   const connect = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      if (watch.mode === 'live') {
-        if (!serverUrl.trim()) throw new Error('Enter your RunPlan server address first.');
-        setWatch({ serverUrl: serverUrl.trim() });
-      }
       const ok = await getWatchClient(useAppStore.getState().watch).connect();
       if (ok) {
         tick();
@@ -234,22 +223,7 @@ export default function SettingsScreen() {
             </>
           ) : null}
 
-          {live && !watch.connected && !account ? (
-            <View style={{ marginTop: S.lg }}>
-              <Txt v="small">RunPlan server address</Txt>
-              <TextInput
-                value={serverUrl}
-                onChangeText={setServerUrl}
-                placeholder="https://your-server.example.com"
-                placeholderTextColor={C.ink3}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                style={styles.input}
-                accessibilityLabel="RunPlan server address"
-              />
-            </View>
-          ) : !live && !watch.connected ? (
+          {!live && !watch.connected ? (
             <Txt v="small" style={{ marginTop: S.md }}>
               Demo mode simulates a watch on this phone: sessions are sent to a pretend watch and runs appear for past sessions.
             </Txt>
@@ -282,10 +256,7 @@ export default function SettingsScreen() {
                     cornerRadius={25}
                     style={{ height: 50, width: '100%' }}
                     onPress={() =>
-                      run(async () => {
-                        saveServer();
-                        await signInWithAppleAccount();
-                      })
+                      run(signInWithAppleAccount)
                     }
                   />
                 ) : (
@@ -299,10 +270,7 @@ export default function SettingsScreen() {
                     variant="secondary"
                     loading={busy}
                     onPress={() =>
-                      run(async () => {
-                        saveServer();
-                        await signInDeveloper();
-                      })
+                      run(signInDeveloper)
                     }
                   />
                 ) : null}
@@ -526,7 +494,7 @@ export default function SettingsScreen() {
         <Section title="Account">
           <Card>
             <Txt v="bodyReg">
-              Deleting your account removes it from the RunPlan server with your watch connections and synced activities, and stops
+              Deleting your account removes it from the Train2Race server with your watch connections and synced activities, and stops
               Sign in with Apple for this app. Your plan stays on this phone.
             </Txt>
             <Button
@@ -556,7 +524,7 @@ export default function SettingsScreen() {
           style={{ marginTop: S.xxl }}
         />
       ) : null}
-      <Text style={styles.version}>RunPlan · V5</Text>
+      <Text style={styles.version}>Train2Race · v0.1</Text>
     </ScrollView>
   );
 }

@@ -320,7 +320,9 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
     }
     const link = await store.getLink(userId);
     const activities = link ? await store.listActivities(link.garminUserId, since) : [];
-    if (await store.getCorosLink(userId)) activities.push(...(await coros.activities(userId, since)));
+    // Minutes east of UTC, from the phone: COROS gives start times in UTC only.
+    const tz = Math.max(-840, Math.min(840, Number(req.query.tz) || 0));
+    if (await store.getCorosLink(userId)) activities.push(...(await coros.activities(userId, since, tz)));
     res.json({ activities: activities.sort((a, b) => a.startTime.localeCompare(b.startTime)) });
   });
 

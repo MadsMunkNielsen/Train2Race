@@ -8,6 +8,9 @@ import type { CorosClientReg, Store } from '../store.js';
 // `resource` parameter. Fixed credentials (COROS_CLIENT_ID / _SECRET, e.g. from
 // the COROS Partner API) skip the registration step.
 
+/** What COROS's own client asks for; without mcp.tools the token can't call any tool. */
+const SCOPES = 'openid mcp.tools offline_access';
+
 export function corosCallbackUrl(cfg: Config): string {
   return `${cfg.publicBaseUrl}/coros/oauth/callback`;
 }
@@ -31,7 +34,7 @@ function wellKnown(base: string, name: string): string {
 
 async function discover(cfg: Config, fetchFn: FetchFn) {
   if (cfg.coros.authorizeUrl && cfg.coros.tokenUrl) {
-    return { authorizationEndpoint: cfg.coros.authorizeUrl, tokenEndpoint: cfg.coros.tokenUrl, registrationEndpoint: undefined };
+    return { resource: cfg.coros.mcpUrl, authorizationEndpoint: cfg.coros.authorizeUrl, tokenEndpoint: cfg.coros.tokenUrl, registrationEndpoint: undefined };
   }
   const mcp = cfg.coros.mcpUrl;
   const prm =
@@ -46,6 +49,8 @@ async function discover(cfg: Config, fetchFn: FetchFn) {
     throw new Error('Could not discover the COROS sign-in endpoints. Set COROS_AUTHORIZE_URL and COROS_TOKEN_URL.');
   }
   return {
+    // mcp.coros.com names its regional instance (e.g. mcpeu.coros.com/mcp) as the resource: tokens are for that address.
+    resource: typeof prm?.resource === 'string' ? prm.resource : mcp,
     authorizationEndpoint: String(meta.authorization_endpoint),
     tokenEndpoint: String(meta.token_endpoint),
     registrationEndpoint: meta.registration_endpoint ? String(meta.registration_endpoint) : undefined,
@@ -56,7 +61,8 @@ async function discover(cfg: Config, fetchFn: FetchFn) {
 export async function corosClient(cfg: Config, store: Store, fetchFn: FetchFn): Promise<CorosClientReg> {
   const redirectUri = corosCallbackUrl(cfg);
   const cached = await store.getCorosClient();
-  if (cached && cached.redirectUri === redirectUri && (!cfg.coros.clientId || cached.clientId === cfg.coros.clientId)) {
+  // Registrations from before `resource` was stored were made without the scopes: register again.
+  if (cached?.resource && cached.redirectUri === redirectUri && (!cfg.coros.clientId || cached.clientId === cfg.coros.clientId)) {
     return cached;
   }
   const ep = await discover(cfg, fetchFn);
@@ -72,6 +78,7 @@ export async function corosClient(cfg: Config, store: Store, fetchFn: FetchFn): 
         redirect_uris: [redirectUri],
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
+        scope: SCOPES,
         token_endpoint_auth_method: 'none',
       }),
     });
@@ -84,6 +91,7 @@ export async function corosClient(cfg: Config, store: Store, fetchFn: FetchFn): 
     clientId,
     clientSecret,
     redirectUri,
+    resource: ep.resource,
     authorizationEndpoint: ep.authorizationEndpoint,
     tokenEndpoint: ep.tokenEndpoint,
   };
@@ -91,7 +99,7 @@ export async function corosClient(cfg: Config, store: Store, fetchFn: FetchFn): 
   return reg;
 }
 
-export function corosAuthorizeUrl(cfg: Config, client: CorosClientReg, state: string, codeChallenge: string): string {
+export function corosAuthorizeUrl(client: CorosClientReg, state: string, codeChallenge: string): string {
   const u = new URL(client.authorizationEndpoint);
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('client_id', client.clientId);
@@ -99,7 +107,8 @@ export function corosAuthorizeUrl(cfg: Config, client: CorosClientReg, state: st
   u.searchParams.set('code_challenge', codeChallenge);
   u.searchParams.set('code_challenge_method', 'S256');
   u.searchParams.set('state', state);
-  u.searchParams.set('resource', cfg.coros.mcpUrl);
+  u.searchParams.set('scope', SCOPES);
+  u.searchParams.set('resource', client.resource!);
   return u.toString();
 }
 
@@ -110,20 +119,19 @@ export interface CorosTokens {
 }
 
 async function tokenRequest(
-  cfg: Config,
   client: CorosClientReg,
   fetchFn: FetchFn,
   params: Record<string, string>,
   now: number,
 ): Promise<CorosTokens> {
-  const body = new URLSearchParams({ client_id: client.clientId, resource: cfg.coros.mcpUrl, ...params });
+  const body = new URLSearchParams({ client_id: client.clientId, ...params });
   if (client.clientSecret) body.set('client_secret', client.clientSecret);
   const res = await fetchFn(client.tokenEndpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: body.toString(),
   });
-  if (!res.ok) throw new Error(`COROS token endpoint returned ${res.status}`);
+  if (!res.ok) throw new Error(`COROS token endpoint returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const t = (await res.json()) as { access_token: string; refresh_token?: string; expires_in?: number };
   return {
     accessToken: t.access_token,
@@ -132,10 +140,10 @@ async function tokenRequest(
   };
 }
 
-export function corosExchangeCode(cfg: Config, client: CorosClientReg, fetchFn: FetchFn, code: string, verifier: string, now: number) {
-  return tokenRequest(cfg, client, fetchFn, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: client.redirectUri }, now);
+export function corosExchangeCode(client: CorosClientReg, fetchFn: FetchFn, code: string, verifier: string, now: number) {
+  return tokenRequest(client, fetchFn, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: client.redirectUri }, now);
 }
 
-export function corosRefresh(cfg: Config, client: CorosClientReg, fetchFn: FetchFn, refreshToken: string, now: number) {
-  return tokenRequest(cfg, client, fetchFn, { grant_type: 'refresh_token', refresh_token: refreshToken }, now);
+export function corosRefresh(client: CorosClientReg, fetchFn: FetchFn, refreshToken: string, now: number) {
+  return tokenRequest(client, fetchFn, { grant_type: 'refresh_token', refresh_token: refreshToken }, now);
 }

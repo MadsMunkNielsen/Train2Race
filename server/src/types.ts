@@ -74,5 +74,15 @@ export interface CompletedActivity {
   device?: string;
   /** GPS track as [lat, lon], thinned to about 150 points; absent for indoor sessions. */
   route?: [number, number][];
+  /** Through the activity, thinned to about 300 points: [distance m, timer s, heart rate | null, elevation m | null]. */
+  series?: [number, number, number | null, number | null][];
+  /** Total climb, m. */
+  elevationGainM?: number;
+  /** Active kilocalories. */
+  calories?: number;
+  /** Average running cadence, steps per minute. */
+  cadence?: number;
+  /** Top speed, m/s. */
+  maxSpeed?: number;
   laps?: ActivityLap[];
 }

@@ -239,6 +239,13 @@ export function buildOwnPlan(profile: UserProfile, sessions: CustomSession[], op
   };
 }
 
+/** Own programs: moving a session changes its date, and the main session on that day takes the old date (a swap). */
+export function moveCustomSession(plan: TrainingPlan, id: string, toDate: ISODate): CustomSession[] {
+  const from = plan.workouts.find((w) => w.id === id)?.date;
+  const other = plan.workouts.find((w) => w.date === toDate && w.slot !== 'pm')?.id;
+  return (plan.custom ?? []).map((s) => (s.id === id ? { ...s, date: toDate } : s.id === other && from ? { ...s, date: from } : s));
+}
+
 function toWorkout(s: CustomSession, vdot: number, week: number, phase: PlannedWorkout['phase']): PlannedWorkout {
   const e = estimateBlocks(s.blocks, vdot);
   return {

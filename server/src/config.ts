@@ -4,7 +4,7 @@
 
 export interface Config {
   port: number;
-  /** Public HTTPS base URL of this server, e.g. https://runplan.example.com */
+  /** Public HTTPS base URL of this server, e.g. https://train2race.onrender.com */
   publicBaseUrl: string;
   database: {
     /** postgres://… When unset, an embedded Postgres (PGlite) keeps its files in dataDir. */
@@ -49,8 +49,6 @@ export interface Config {
     /** Optional overrides; otherwise discovered from the MCP endpoint. */
     authorizeUrl?: string;
     tokenUrl?: string;
-    /** Date format COROS expects for scheduling. */
-    dateFormat: 'yyyyMMdd' | 'yyyy-MM-dd';
   };
   /** URL schemes the app may ask to be redirected to after the watch consent screen. */
   allowedAppSchemes: string[];
@@ -95,7 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       tokenUrl: env.GARMIN_TOKEN_URL ?? 'https://connectapi.garmin.com/di-oauth2-service/oauth/token',
       apiBase: (env.GARMIN_API_BASE ?? 'https://apis.garmin.com').replace(/\/+$/, ''),
       webhookToken: env.GARMIN_WEBHOOK_TOKEN || undefined,
-      providerName: env.GARMIN_PROVIDER_NAME ?? 'RunPlan',
+      providerName: env.GARMIN_PROVIDER_NAME ?? 'Train2Race',
     },
     coros: {
       mcpUrl: (env.COROS_MCP_URL ?? 'https://mcp.coros.com/mcp').replace(/\/+$/, ''),
@@ -103,7 +101,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       clientSecret: env.COROS_CLIENT_SECRET || undefined,
       authorizeUrl: env.COROS_AUTHORIZE_URL || undefined,
       tokenUrl: env.COROS_TOKEN_URL || undefined,
-      dateFormat: env.COROS_DATE_FORMAT === 'yyyy-MM-dd' ? 'yyyy-MM-dd' : 'yyyyMMdd',
     },
     allowedAppSchemes: (env.ALLOWED_APP_SCHEMES ?? 'runplan,exp,exps').split(',').map((s) => s.trim()).filter(Boolean),
   };

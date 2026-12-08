@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { AccountError, checkAccount, deleteAccount, signInWithApple, signOut } from '../flow';
 import type { AccountDeps, AppleCredential } from '../flow';
 
-const SERVER = 'https://runplan.example.com/';
+const SERVER = 'https://train2race.example.com/';
 
-/** A fake RunPlan server and phone: records requests, keeps one token like the keychain. */
+/** A fake Train2Race server and phone: records requests, keeps one token like the keychain. */
 function setup(opts: { apple?: () => Promise<AppleCredential>; me?: { status: number; body: unknown }; down?: boolean } = {}) {
   const requests: { method: string; path: string; auth?: string; body?: any }[] = [];
   let token: string | null = null;
@@ -12,7 +12,7 @@ function setup(opts: { apple?: () => Promise<AppleCredential>; me?: { status: nu
   const deps: AccountDeps = {
     fetch: async (url, init = {}) => {
       if (opts.down) throw new TypeError('Network request failed');
-      const path = url.replace('https://runplan.example.com', '');
+      const path = url.replace('https://train2race.example.com', '');
       const auth = (init.headers as Record<string, string>)?.Authorization;
       requests.push({ method: init.method ?? 'GET', path, auth, body: init.body ? JSON.parse(String(init.body)) : undefined });
       const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -51,7 +51,7 @@ describe('Sign in with Apple in the app', () => {
       email: 'ada@privaterelay.appleid.com',
     });
     expect(t.token()).toBe('session-2');
-    expect(account).toEqual({ userId: 'u-1', name: 'Ada Lovelace', email: 'ada@privaterelay.appleid.com', kind: 'apple', serverUrl: 'https://runplan.example.com' });
+    expect(account).toEqual({ userId: 'u-1', name: 'Ada Lovelace', email: 'ada@privaterelay.appleid.com', kind: 'apple', serverUrl: 'https://train2race.example.com' });
   });
 
   it('treats a closed Apple sheet as cancelled and keeps the phone as it was', async () => {
@@ -66,7 +66,7 @@ describe('Sign in with Apple in the app', () => {
     const err = await signInWithApple(SERVER, t.deps).catch((e) => e);
     expect(err).toBeInstanceOf(AccountError);
     expect(err.code).toBe('network');
-    expect(err.message).toMatch(/runplan\.example\.com/);
+    expect(err.message).toMatch(/train2race\.example\.com/);
   });
 
   it('notices a device account that still needs Sign in with Apple, and a session that ended', async () => {

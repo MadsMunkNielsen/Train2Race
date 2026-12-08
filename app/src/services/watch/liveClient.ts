@@ -5,7 +5,7 @@ import type { CompletedActivity, ISODate, PlannedWorkout } from '@/engine';
 import { PROVIDER_LABEL } from './types';
 import type { PushResult, WatchClient, WatchProvider, WatchStatus } from './types';
 
-// Talks to the RunPlan server (see /server). The server holds the Garmin and
+// Talks to the Train2Race server (see /server). The server holds the Garmin and
 // COROS credentials and tokens, maps workouts to each platform's format and
 // collects the runs recorded on the watch.
 
@@ -101,7 +101,7 @@ export class LiveWatchClient implements WatchClient {
   }
 
   async fetchActivities(since: ISODate): Promise<CompletedActivity[]> {
-    const body = await this.req<{ activities: CompletedActivity[] }>(`/v1/activities?since=${since}`);
+    const body = await this.req<{ activities: CompletedActivity[] }>(`/v1/activities?since=${since}&tz=${-new Date().getTimezoneOffset()}`);
     return body.activities;
   }
 }

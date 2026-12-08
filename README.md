@@ -1,4 +1,12 @@
-# RunPlan: V6
+# Train2Race v0.1
+
+The development stages below (drafts 2–3, V4–V6) all lead up to this first version, 0.1.
+
+**In 0.1**
+- **Run details:** tap the "Your run" card of a done session for the route, totals (distance, time, pace, elevation gain, heart rate, cadence, calories), laps against their targets, km splits, and charts of pace, elevation and heart rate with time in heart-rate zones (from your max heart rate). Garmin runs carry the per-second data for this; COROS runs show what COROS sends (totals and laps).
+- The server address is built in (`https://train2race.onrender.com`); Settings no longer asks for it.
+- COROS connects and syncs: sign-in for the regional COROS address with the `mcp.tools` scope, and workouts and activities in COROS's actual formats.
+- Own programs can be rearranged like generated plans.
 
 A Runna-style training plan app for iPhone, for running races and now **Ironman 70.3 and full Ironman**. It has four tabs (**Today**, **Plan**, **Calendar**, **Calculator**), a workout screen that shows only the session layout, two-way sync with **Garmin or COROS** watches, and fine-tuning suggestions when you miss your targets.
 
@@ -77,7 +85,7 @@ A Runna-style training plan app for iPhone, for running races and now **Ironman 
 - **Walking rests on a timer.** Every rest between reps (intervals, tempo, race pace, ladders, pyramids, drop sets, strides) is a timed walk, for example 1 min after 400 m or 2 min after 800 m. Watches get it as a timed rest step. Fartlek floats stay as running floats, since running through is the point of a fartlek.
 - **Combo intervals:** paired reps such as 1 km into 200 m, 800 m into 400 m, 600 m into 800 m, 1.2 km into 400 m, 400 m into 200 m, 2 km into 400 m, 1 km into 600 m and 1.6 km into 400 m. Each pair has a short walk between the two reps and a longer walk after. Three of every seven interval days are combos, and base-phase speed days alternate a ladder with a short combo.
 - Plan: weeks that are over start folded (tap to open). Every week shows a progress bar with one segment per workout, plus workouts done and km run against planned.
-- Paces are always whole 5 s/km steps, and watches get ±10 s/km around them.
+- Paces are always whole 5 s/km steps, and watches get ±5 s/km around them.
 - In the Plan tab, the AM and PM sessions of a double day are joined by a grey line. On Today, each block of a double day in the week strip opens its own session.
 - Each tab now has the TRAIN2RACE logo (white version) at the top left, the tab name centred and Settings at the top right. This bar stays in place while the page scrolls. Brand files are in `app/assets/brand/`.
 
@@ -101,7 +109,7 @@ A Runna-style training plan app for iPhone, for running races and now **Ironman 
 - A full **visual redesign**: Barlow / Barlow Condensed type, workout-type gradients, new icon and splash.
 
 ```
-runplan/
+Train2Race/
 ├── app/      Expo (React Native + TypeScript) iPhone app
 │   └── src/
 │       ├── app/          screens (Expo Router): onboarding, (tabs)/index|plan|calendar|calculator, workout/[id], guide/[type], settings
@@ -152,7 +160,7 @@ Other commands: `npm test` runs the engine tests, `npm run typecheck`, and `npx 
   * Tempo days rotate continuous or split tempo, over/unders (1 km at 10K pace + 1 km at marathon pace), cruise intervals (1.6 km reps) and progression runs (easy → steady → marathon → threshold).
   * Also: easy runs (with 100 m strides), long runs (with steady or race-pace finishes), fartlek, race pace and race-week sharpeners.
   * Session size grows with your level and through the plan, and the hard part is capped as a share of weekly volume.
-* **Paces:** Daniels' equations, checked against the published VDOT tables (for VDOT 50: threshold 4:15 /km, interval 3:55 /km). Each step shows one target pace, rounded to the nearest 5 s/km (4:53 → 4:55). The watch gets that pace ±10 s/km as its target range, which the app does not show; runs are judged against ±5 s/km. Paces improve gradually across the plan.
+* **Paces:** Daniels' equations, checked against the published VDOT tables (for VDOT 50: threshold 4:15 /km, interval 3:55 /km). Each step shows one target pace, rounded to the nearest 5 s/km (4:53 → 4:55). The watch gets that pace ±5 s/km as its target range, which the app does not show. Paces improve gradually across the plan.
 * **Estimated race times:** equivalent times from the current fitness estimate and from the projected race-day fitness. Accepted fine-tuning changes both.
 * **Rearranging:** moves are stored separately (`session → new date`) and reapplied whenever the plan is rebuilt, so they survive fine-tuning. Only sessions from today onward can move, only within their week, and never the race.
 * **Every day** is either a structured run or a rest day.
@@ -175,16 +183,17 @@ The card shows the before → after paces and the runs behind it. Nothing change
 ## 3. Watch integration: Garmin and COROS
 
 ```
-iPhone app ──(HTTPS, bearer token)──► RunPlan server ──(OAuth2 PKCE)──► Garmin Connect (Training + Activity API)
+iPhone app ──(HTTPS, bearer token)──► Train2Race server ─(OAuth2 PKCE)──► Garmin Connect (Training + Activity API)
      ▲                                     │        └────(OAuth2 PKCE)──► COROS (official MCP endpoint)
      └──────── GET /v1/activities ─────────┘   Garmin pushes runs to webhooks; COROS runs are fetched on sync
 ```
 
 ### COROS
 The server talks to **COROS's official MCP endpoint** (`https://mcp.coros.com/mcp`). This is COROS's self-service developer route, so **no partner application is needed**.
-* **Sign-in:** standard OAuth 2.0. The server discovers COROS's sign-in endpoints, registers itself as a client on first use, then signs the user in with PKCE.
+* **Sign-in:** standard OAuth 2.0. The server discovers COROS's sign-in endpoints, registers itself as a client on first use (scopes `openid mcp.tools offline_access`), then signs the user in with PKCE. `mcp.coros.com` names its regional instance (e.g. `mcpeu.coros.com/mcp`) as the resource, and the server signs in for and calls that address.
 * **Plan → watch:** `createScheduledWorkout` puts the next 7 days of sessions on the COROS calendar, and `updateScheduledWorkout` changes them in place.
-* **Watch → app:** `querySportRecords` and `queryActivityLapData` fetch runs and their laps whenever the app syncs. This route has no webhooks.
+* **Watch → app:** `querySportRecords` (a text list) and `queryActivityLapData` (laps of the workout's steps, distances in cm) fetch runs and rides whenever the app syncs. This route has no webhooks. The app sends its time zone, since COROS gives start times in UTC.
+* **Formats:** the course layout (`sportType`, `courseName`, `sections` with `sectionType` / `targetType` / `intensityType`) and the activity text follow what the [ai-running-coach](https://github.com/mmornati/ai-running-coach) project read back from a live account. COROS takes running and cycling sessions from apps, not swims.
 
 **Limits of this route:**
 * COROS does not let apps delete or move scheduled sessions. When you move or delete a session, the app tells you to remove the old one in the COROS app.
@@ -192,10 +201,10 @@ The server talks to **COROS's official MCP endpoint** (`https://mcp.coros.com/mc
 * FIT downloads are capped at 50 a day (not used here).
 
 **Setup:**
-1. Set `PUBLIC_BASE_URL`, plus `COROS_MCP_URL` if your COROS account is in another region (`mcpeu` / `mcpus` / `mcpcn`).
+1. Set `PUBLIC_BASE_URL`. `COROS_MCP_URL` can stay at its default.
 2. Start the server.
 3. In the app: **Settings → Your watch → COROS → Real watch → Sign in with Apple → Connect COROS**.
-4. Run `npm run coros:schema` in `server/`. COROS publishes its tool names but not the exact layout of a workout ("course"). The script prints the live schemas so you can check `server/src/coros/mapper.ts`, the only file to adjust.
+4. Optional: `npm run coros:schema` in `server/` prints the live tool schemas and a sample of activities, to check `server/src/coros/mapper.ts` against.
 
 **Partner API (later):** COROS's Partner API adds webhooks and training-plan push, and needs an application to api@coros.com. Its credentials plug in through `COROS_CLIENT_ID` / `COROS_CLIENT_SECRET`.
 
@@ -265,12 +274,12 @@ Garmin's official API needs a server for two reasons. The token exchange require
   * the app's Sign in with Apple flow against a fake server: nonce, device-account upgrade, a cancelled sheet, an ended session, sign-out and account deletion;
   * easier sessions: fewer reps and +5 s/km for intervals, shorter long runs renamed, a time trial turned into an easy run, the race left alone, rides at 5 % less power in 5 W steps, and the easier version kept through moves and fine-tuning;
   * the treadmill version (times at pace, speeds), per-sport km of a brick, and ticked-off sessions not counting as missed.
-* Server: 41 tests, run both on the embedded Postgres and on a real Postgres 17 server through `pg`.
+* Server: 43 tests, run both on the embedded Postgres and on a real Postgres 17 server through `pg`.
   * Sign in with Apple against a fake Apple (its own signing keys): valid tokens, replayed nonces, wrong audience or issuer, expired tokens, nonce mismatches, unknown keys, Apple rotating its keys, device-account upgrade and merge, sign-out, refresh-token exchange with an ES256 client secret, revoke on account deletion.
   * Database: migrations run once (also with four servers starting together), data survives restarts, tokens are encrypted at rest, JSON import.
   * Fake Garmin: PKCE handshake, workout mapping, push/replace, token refresh, webhooks → laps, deregistration.
-  * Fake COROS: discovery, client registration and PKCE; MCP sessions with event-stream replies; create, update and move workouts; activity polling with laps; token refresh after a 401.
-  * Rides with power targets, pool swims and bricks as Garmin multi-sport; COROS power and /100 m targets; rides kept when synced.
+  * Fake COROS: discovery of the regional address, client registration with scopes and PKCE; MCP sessions with event-stream replies; create, update and move workouts; the text list of activities with step laps; token refresh after a 401.
+  * Rides with power targets, pool swims and bricks as Garmin multi-sport; COROS power targets, no COROS swims; rides kept when synced.
 * App: TypeScript compiles cleanly. Every screen was rendered and clicked through at iPhone size with no runtime errors: onboarding with race date, demo sync, accepting a suggestion, Week/Month views, rearranging, calendar and workout screens, and the whole Ironman 70.3 setup through to Today, Plan, Calendar, a ride (with the indoor switch), a swim, a brick and the Swim, Bike and Brick guides. V5 adds:
   * every screen in dark mode, with a live switch to light;
   * heart-rate targets on Today, a long run and an interval session;
@@ -285,9 +294,8 @@ Garmin's official API needs a server for two reasons. The token exchange require
 **Not verified yet**
 * Running on a physical iPhone. Build with `npx expo start` + Expo Go and check. This matters most for Sign in with Apple (it needs the iPhone's Apple ID sheet), dragging with a finger inside the scrolling Plan page, and following the phone's Dark Mode.
 * Live Apple calls. Token checks follow Apple's documented format and were tested against a fake Apple with real RS256/ES256 keys, not against appleid.apple.com.
-* Live COROS calls. The tool names and parameters follow COROS's published tool guide, but the workout ("course") and activity field layouts are not published. Confirm them with `npm run coros:schema`.
+* Live COROS calls from this server. The formats match what another project read back from a live account (see 3. COROS), but this server hasn't run against a real COROS account yet.
 * Live Garmin calls. The Training API workout JSON (segments, `WorkoutStep` / `WorkoutRepeatStep`, PACE targets in m/s) and its paths come from the spec as cited by other integrations. Garmin's full spec PDFs are behind the developer-portal login. All URLs are env-configurable; check `server/src/garmin/workoutMapper.ts` against the Training API V2 PDF once you have access. This matters most for the new MULTI_SPORT bricks and race day, POWER targets and LAP_SWIMMING pool length.
-* COROS cycling and swim sport codes (2 and 3 for workouts, 200s and 300s for activities) and the power target fields are our reading of COROS's guide. Confirm them with `npm run coros:schema`.
 * The Ironman numbers (power shares, CSS offset, peak volumes, growth limits) are sensible coaching defaults, not tested against real athletes.
 
 ## 5. Obvious next steps

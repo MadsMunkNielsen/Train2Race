@@ -1,9 +1,9 @@
 {
-  "name": "runplan-server",
+  "name": "train2race-server",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "RunPlan backend: Sign in with Apple, Postgres, Garmin and COROS sign-in, workout push and activity sync",
+  "description": "Train2Race backend: Sign in with Apple, Postgres, Garmin and COROS sign-in, workout push and activity sync",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",

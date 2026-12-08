@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "RunPlan",
+    "name": "Train2Race",
     "slug": "runplan",
-    "version": "1.0.0",
+    "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -33,7 +33,14 @@
       "expo-apple-authentication"
     ],
     "extra": {
-      "apiBaseUrl": ""
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "30a517c4-ddd3-4e9e-8681-3684d8658507"
+      }
     },
     "splash": {
       "image": "./assets/splash-icon.png",

@@ -52,7 +52,7 @@ export class McpClient {
     private url: string,
     private accessToken: string,
     private fetchFn: FetchFn,
-    private clientName = 'RunPlan',
+    private clientName = 'Train2Race',
   ) {}
 
   private headers(): Record<string, string> {
@@ -91,7 +91,7 @@ export class McpClient {
     await this.rpc('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: this.clientName, version: '0.3.0' },
+      clientInfo: { name: this.clientName, version: '0.1.0' },
     });
     await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' });
     this.ready = true;

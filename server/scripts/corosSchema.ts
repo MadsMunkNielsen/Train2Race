@@ -24,7 +24,7 @@ await coros.withMcp(link.appUserId, async (mcp) => {
   }
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10).replace(/-/g, '');
-  const sample = await mcp.callTool('querySportRecords', { startDate: weekAgo, endDate: today, sportTypeCodes: [65535], limit: 3 });
+  const sample = await mcp.callTool('querySportRecords', { startDate: weekAgo, endDate: today, limit: 3 });
   console.log('── querySportRecords sample ──\n' + JSON.stringify(sample, null, 2).slice(0, 4000));
 });
 await store.close();
