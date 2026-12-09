@@ -46,13 +46,9 @@ export interface SyncRecord {
 export interface WatchState {
   /** Which watch platform: Garmin Connect or COROS. */
   provider: WatchProvider;
-  /** 'demo' simulates the watch locally; 'live' talks to the Train2Race server. */
-  mode: 'demo' | 'live';
   serverUrl: string;
-  /** Signed in to the Train2Race server (Sign in with Apple). Only used in 'live' mode. */
+  /** This phone's account on the Train2Race server, made when a watch is first connected. */
   account?: Account;
-  /** This phone has a device account from before Sign in with Apple, which must sign in once. */
-  needsAppleSignIn?: boolean;
   connected: boolean;
   lastSyncAt?: string;
   lastError?: string;
@@ -102,7 +98,6 @@ interface AppState {
   setRunTargets(targets: 'pace' | 'hr', maxHr?: number): void;
   setWatch(patch: Partial<WatchState>): void;
   setSyncRecord(workoutId: string, rec: SyncRecord | undefined): void;
-  loadDemo(profile: UserProfile, activities: CompletedActivity[]): void;
   /** Own programs: add or change a session. */
   saveSession(session: CustomSession): void;
   deleteSession(id: string): void;
@@ -135,7 +130,7 @@ export const useAppStore = create<AppState>()(
       done: {},
       indoor: {},
       suggestions: [],
-      watch: { provider: 'garmin', mode: 'demo', serverUrl: SERVER_URL, connected: false, autoSync: true, records: {} },
+      watch: { provider: 'garmin', serverUrl: SERVER_URL, connected: false, autoSync: true, records: {} },
       appearance: 'system',
 
       setAppearance(appearance) {
@@ -310,22 +305,6 @@ export const useAppStore = create<AppState>()(
         const from = list.filter((x) => x.date >= fromMonday && x.date <= addDays(fromMonday, 6));
         setCustom([...list, ...copySessions(from, diffDays(fromMonday, toMonday))]);
       },
-
-      loadDemo(profile, activities) {
-        const createdAt = new Date().toISOString();
-        const plan = generatePlan(profile, { createdAt });
-        set({
-          planInput: { profile: plan.profile, adjustments: [], moves: {}, createdAt },
-          plan,
-          activities: [],
-          skipped: {},
-          done: {},
-          indoor: {},
-          suggestions: [],
-          watch: { ...get().watch, mode: 'demo', connected: true, records: {} },
-        });
-        get().ingestActivities(activities);
-      },
     }),
     {
       // Kept from the app's working name: renaming it would lose every saved plan.
@@ -346,7 +325,9 @@ export const useAppStore = create<AppState>()(
         const p = (persisted ?? {}) as Partial<AppState>;
         const merged = { ...current, ...p };
         // Older installs saved a typed address (or none): always use the Train2Race server.
-        if (p.watch) merged.watch = { ...p.watch, serverUrl: SERVER_URL };
+        // The demo watch is gone: a demo "connection" and its records go with it.
+        const demo = (p.watch as { mode?: string } | undefined)?.mode === 'demo';
+        if (p.watch) merged.watch = { ...p.watch, serverUrl: SERVER_URL, ...(demo ? { connected: false, records: {}, lastSyncAt: undefined } : {}) };
         if (p.planInput) {
           merged.plan = generatePlan(p.planInput.profile, {
             adjustments: p.planInput.adjustments,

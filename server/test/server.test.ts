@@ -208,6 +208,7 @@ describe('server with a fake Garmin', () => {
     GARMIN_CLIENT_SECRET: 'secret',
     PUBLIC_BASE_URL: 'https://train2race.example.com',
     GARMIN_WEBHOOK_TOKEN: 'hook',
+    CORS_ORIGINS: 'https://app.example.com',
   } as NodeJS.ProcessEnv);
 
   const api = (path: string, init: RequestInit = {}) =>
@@ -236,9 +237,11 @@ describe('server with a fake Garmin', () => {
     expect(res.status).toBe(401);
   });
 
-  it('only redirects back to the app scheme', async () => {
-    const res = await api('/v1/watch/garmin/connect', { method: 'POST', body: JSON.stringify({ appRedirectUri: 'https://evil.example' }) });
-    expect(res.status).toBe(400);
+  it('only redirects back to the app scheme or the hosted web build', async () => {
+    const connect = (appRedirectUri: string) => api('/v1/watch/garmin/connect', { method: 'POST', body: JSON.stringify({ appRedirectUri }) });
+    expect((await connect('https://evil.example')).status).toBe(400);
+    expect((await connect('https://app.example.com.evil.example/')).status).toBe(400);
+    expect((await connect('https://app.example.com/')).status).toBe(200);
   });
 
   it('connects through OAuth2 PKCE', async () => {

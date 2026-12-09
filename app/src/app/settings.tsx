@@ -1,4 +1,3 @@
-import * as AppleAuthentication from 'expo-apple-authentication';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
@@ -10,13 +9,9 @@ import {
   WEEKDAY_LONG,
   WEEKDAY_SHORT,
   ZONE_LABEL,
-  addDays,
-  defaultRaceDate,
-  demoStartDate,
   formatClock,
   formatPace,
   formatShortDate,
-  generatePlan,
   goalZone,
   TRI_LABEL,
   cssFrom,
@@ -24,7 +19,6 @@ import {
   triRunPace,
   wattsFor,
   paceRangeForZone,
-  simulateHistory,
   todayISO,
   vdotOnDate,
   hrRange,
@@ -32,17 +26,9 @@ import {
   MIN_MAX_HR,
   MAX_MAX_HR,
 } from '@/engine';
-import type { UserProfile, Zone } from '@/engine';
+import type { Zone } from '@/engine';
 import { clearWatchCalendar, getWatchClient, syncWatch, useSyncStore } from '@/services/sync';
-import {
-  AccountError,
-  appleSignInAvailable,
-  deleteAccountAndData,
-  refreshAccount,
-  signInDeveloper,
-  signInWithAppleAccount,
-  signOutAccount,
-} from '@/services/account';
+import { deleteAccountAndData, ensureAccount, refreshAccount } from '@/services/account';
 import { PROVIDER_LABEL } from '@/services/watch/types';
 import { useAppStore } from '@/store/appStore';
 import { C, F, R, S, themed } from '@/theme';
@@ -71,42 +57,37 @@ function Row({ label, value, last }: { label: string; value: string; last?: bool
 
 export default function SettingsScreen() {
   // Redraw with the new colours when the scheme changes.
-  const scheme = useScheme();
+  useScheme();
   const router = useRouter();
   const watch = useAppStore((s) => s.watch);
   const plan = useAppStore((s) => s.plan);
   const suggestions = useAppStore((s) => s.suggestions);
   const setWatch = useAppStore((s) => s.setWatch);
   const resetPlan = useAppStore((s) => s.resetPlan);
-  const loadDemo = useAppStore((s) => s.loadDemo);
   const syncing = useSyncStore((s) => s.syncing);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [appleAvailable, setAppleAvailable] = useState(false);
   const [confirmAccountDelete, setConfirmAccountDelete] = useState(false);
   const setRunTargets = useAppStore((s) => s.setRunTargets);
   const appearance = useAppStore((s) => s.appearance);
   const setAppearance = useAppStore((s) => s.setAppearance);
   const [targetMode, setTargetMode] = useState<'pace' | 'hr'>(plan?.profile.targets === 'hr' ? 'hr' : 'pace');
   const [maxHrText, setMaxHrText] = useState(plan?.profile.maxHr ? String(plan.profile.maxHr) : '');
-  const live = watch.mode === 'live';
-  const account = live ? watch.account : undefined;
+  const account = watch.account;
 
   useEffect(() => {
-    appleSignInAvailable().then(setAppleAvailable);
     refreshAccount();
   }, []);
 
-  /** Runs an account action with the busy state and error line. A cancelled Apple sheet is not an error. */
-  const run = async (fn: () => Promise<void>) => {
+  const deleteAccount = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      await fn();
+      await deleteAccountAndData();
       tick();
     } catch (e) {
-      if (!(e instanceof AccountError && e.code === 'cancelled')) setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -116,6 +97,7 @@ export default function SettingsScreen() {
     setBusy(true);
     setError(undefined);
     try {
+      await ensureAccount();
       const ok = await getWatchClient(useAppStore.getState().watch).connect();
       if (ok) {
         tick();
@@ -143,38 +125,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const startDemo = () => {
-    const today = todayISO();
-    const base = plan?.profile;
-    const start = demoStartDate(today);
-    const raceDate = base && base.raceDate > addDays(today, 28) ? base.raceDate : defaultRaceDate(base?.goal ?? 'half', start, base?.longRunDay ?? 6);
-    const profile: UserProfile = {
-      // Keep an Ironman plan an Ironman plan in the demo.
-      program: base?.program ?? 'run',
-      tri: base?.tri,
-      goal: base?.goal ?? 'half',
-      raceDate,
-      eventName: base?.eventName ?? 'Copenhagen Half Marathon',
-      startDate: start,
-      runsPerWeek: base?.runsPerWeek ?? 4,
-      availableDays: base?.availableDays ?? [1, 2, 3, 4, 5, 6],
-      longRunDay: base?.longRunDay ?? 6,
-      injuryRisk: base?.injuryRisk ?? 'moderate',
-      level: base?.level ?? 'intermediate',
-      raceResults: base?.raceResults ?? [{ distance: '10k', timeSec: 47 * 60 }],
-      currentWeeklyKm: base?.currentWeeklyKm ?? 28,
-      longestRunKm: base?.longestRunKm ?? 14,
-      doubleDays: base?.doubleDays ?? [],
-    };
-    const demoPlan = generatePlan(profile);
-    // Key sessions run about 6 % slow so the fine-tuning suggestion shows up.
-    const history = simulateHistory(demoPlan, today, { keySlowdown: 0.06, seed: 7 });
-    loadDemo(profile, history);
-    syncWatch().catch(() => undefined);
-    if (router.canGoBack()) router.back();
-    else router.replace('/');
-  };
-
   const hrOn = !!plan && usesHeartRate(plan.profile);
   const maxHrValue = Number(maxHrText.replace(/[^0-9]/g, ''));
   const maxHrValid = maxHrValue >= MIN_MAX_HR && maxHrValue <= MAX_MAX_HR;
@@ -190,9 +140,7 @@ export default function SettingsScreen() {
           <View style={styles.status}>
             <View style={[styles.dot, { backgroundColor: watch.connected ? C.success : C.ink3 }]} />
             <Txt v="title">
-              {watch.connected
-                ? `Connected to ${PROVIDER_LABEL[watch.provider]}${watch.mode === 'demo' ? ' (demo)' : ''}`
-                : 'No watch connected'}
+              {watch.connected ? `Connected to ${PROVIDER_LABEL[watch.provider]}` : 'No watch connected'}
             </Txt>
           </View>
 
@@ -209,73 +157,7 @@ export default function SettingsScreen() {
                   { value: 'coros', label: 'COROS' },
                 ]}
               />
-              <Txt v="small" style={{ marginTop: S.lg, marginBottom: S.sm }}>
-                Connection
-              </Txt>
-              <Segmented
-                value={watch.mode}
-                onChange={(m) => setWatch({ mode: m })}
-                options={[
-                  { value: 'demo', label: 'Demo' },
-                  { value: 'live', label: 'Real watch' },
-                ]}
-              />
             </>
-          ) : null}
-
-          {!live && !watch.connected ? (
-            <Txt v="small" style={{ marginTop: S.md }}>
-              Demo mode simulates a watch on this phone: sessions are sent to a pretend watch and runs appear for past sessions.
-            </Txt>
-          ) : null}
-
-          {live ? (
-            account ? (
-              <View style={[styles.row, { marginTop: S.sm }]}>
-                <View style={{ flexShrink: 1 }}>
-                  <Txt v="small">{account.kind === 'apple' ? 'Signed in with Apple' : 'Signed in (developer)'}</Txt>
-                  <Txt v="label" numberOfLines={1}>
-                    {account.name ?? account.email ?? 'Your Apple ID'}
-                  </Txt>
-                </View>
-                <Button title="Sign out" variant="ghost" onPress={() => run(signOutAccount)} />
-              </View>
-            ) : (
-              <View style={{ marginTop: S.lg, gap: S.sm }}>
-                <Txt v="small">
-                  {watch.needsAppleSignIn
-                    ? 'Sign in with Apple once to keep syncing. Your watch connection stays as it is.'
-                    : 'Sign in with Apple to connect your watch. Your plan stays on this phone; the server keeps only what syncing needs.'}
-                </Txt>
-                {appleAvailable ? (
-                  <AppleAuthentication.AppleAuthenticationButton
-                    buttonType={AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN}
-                    buttonStyle={
-                      scheme === 'dark' ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
-                    }
-                    cornerRadius={25}
-                    style={{ height: 50, width: '100%' }}
-                    onPress={() =>
-                      run(signInWithAppleAccount)
-                    }
-                  />
-                ) : (
-                  <Txt v="small" color={C.ink2}>
-                    Sign in with Apple works in the iPhone app.
-                  </Txt>
-                )}
-                {__DEV__ ? (
-                  <Button
-                    title="Developer sign-in"
-                    variant="secondary"
-                    loading={busy}
-                    onPress={() =>
-                      run(signInDeveloper)
-                    }
-                  />
-                ) : null}
-              </View>
-            )
           ) : null}
 
           {watch.connected ? (
@@ -300,7 +182,7 @@ export default function SettingsScreen() {
                 <Button title="Disconnect" variant="danger" onPress={disconnect} loading={busy} style={{ flex: 1 }} />
               </View>
             </View>
-          ) : !live || account ? (
+          ) : (
             <Button
               title={`Connect ${PROVIDER_LABEL[watch.provider]}`}
               icon="watch-variant"
@@ -308,7 +190,7 @@ export default function SettingsScreen() {
               loading={busy}
               style={{ marginTop: S.lg }}
             />
-          ) : null}
+          )}
           {error || watch.lastError ? (
             <Txt v="small" color={C.danger} style={{ marginTop: S.md }}>
               {error ?? watch.lastError}
@@ -480,22 +362,12 @@ export default function SettingsScreen() {
         </Card>
       </Section>
 
-      <Section title="Try it out">
-        <Card>
-          <Txt v="bodyReg">
-            Load a plan that started three weeks ago, with simulated watch runs where the key sessions were a little slow, to see the
-            fine-tuning suggestion.
-          </Txt>
-          <Button title="Load demo history" variant="secondary" onPress={startDemo} style={{ marginTop: S.lg }} />
-        </Card>
-      </Section>
-
       {account ? (
         <Section title="Account">
           <Card>
             <Txt v="bodyReg">
-              Deleting your account removes it from the Train2Race server with your watch connections and synced activities, and stops
-              Sign in with Apple for this app. Your plan stays on this phone.
+              Deleting your account removes it from the Train2Race server with your watch connections and synced activities. Your plan
+              stays on this phone.
             </Txt>
             <Button
               title={confirmAccountDelete ? 'Tap again to delete your account' : 'Delete account'}
@@ -503,7 +375,7 @@ export default function SettingsScreen() {
               loading={busy}
               onPress={() => {
                 if (!confirmAccountDelete) return setConfirmAccountDelete(true);
-                run(deleteAccountAndData);
+                deleteAccount();
               }}
               style={{ marginTop: S.lg }}
             />

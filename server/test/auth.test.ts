@@ -109,7 +109,7 @@ describe('Sign in with Apple', () => {
     adaId = body.user.id;
     expect(body.user).toMatchObject({ name: 'Ada Lovelace', email: 'apple-ada@privaterelay.appleid.com', appleLinked: true });
     const me = (await (await get('/v1/me', ada)).json()) as any;
-    expect(me).toMatchObject({ user: { id: adaId }, needsAppleSignIn: false });
+    expect(me).toMatchObject({ user: { id: adaId, appleLinked: true } });
     // the session token is stored only as a hash
     const { rows } = await store.sql.query('SELECT token_hash FROM sessions');
     expect(rows.map((r) => r.token_hash)).toContain(createHash('sha256').update(ada).digest('hex'));
@@ -157,7 +157,7 @@ describe('Sign in with Apple', () => {
     expect((await post('/v1/auth/apple', { identityToken: await identityToken({ sub: 'apple-r', nonce: n2, key: stranger, kid: 'apple-9' }), nonce: n2 })).status).toBe(401);
   });
 
-  it('turns a device account from before Sign in with Apple into the Apple account, keeping Garmin', async () => {
+  it('turns a device account into the Apple account, keeping Garmin', async () => {
     const legacy = await store.createUser();
     await store.importSessionHash(legacy.id, createHash('sha256').update('old-device-token').digest('hex'));
     await store.putLink({
@@ -170,10 +170,7 @@ describe('Sign in with Apple', () => {
       permissions: ['WORKOUT_IMPORT'],
       connectedAt: '2026-11-01T00:00:00.000Z',
     });
-    const blocked = await get('/v1/watch/garmin/status', 'old-device-token');
-    expect(blocked.status).toBe(401);
-    expect(((await blocked.json()) as any).code).toBe('apple_required');
-    expect(((await (await get('/v1/me', 'old-device-token')).json()) as any).needsAppleSignIn).toBe(true);
+    expect(((await (await get('/v1/watch/garmin/status', 'old-device-token')).json()) as any).connected).toBe(true);
 
     const body = (await (await signIn('apple-grace', {}, 'old-device-token')).json()) as any;
     expect(body.user.id).toBe(legacy.id);
@@ -245,8 +242,16 @@ describe('Sign in with Apple', () => {
     expect(res.headers.get('access-control-allow-origin')).toBeNull();
   });
 
-  it('has no sign-in without Apple unless DEV_LOGIN is set', async () => {
+  it('has no developer sign-in unless DEV_LOGIN is set', async () => {
     expect((await post('/v1/auth/dev', {})).status).toBe(404);
-    expect((await post('/v1/users', {})).status).toBe(404); // the old anonymous accounts are gone
+  });
+
+  it('gives each phone or browser an anonymous device account that can use the watch routes', async () => {
+    const a = (await (await post('/v1/auth/device', {})).json()) as any;
+    const b = (await (await post('/v1/auth/device', {})).json()) as any;
+    expect(a.user.id).not.toBe(b.user.id);
+    expect(a.user.appleLinked).toBe(false);
+    expect(((await (await get('/v1/watch/garmin/status', a.token)).json()) as any).connected).toBe(false);
+    expect(((await (await get('/v1/me', a.token)).json()) as any).user.id).toBe(a.user.id);
   });
 });

@@ -115,9 +115,9 @@ Train2Race/
 │       ├── app/          screens (Expo Router): onboarding, (tabs)/index|plan|calendar|calculator, workout/[id], guide/[type], settings
 │       ├── engine/       pure TypeScript training engine + unit tests (triPlan.ts and triSessions.ts for Ironman)
 │       ├── components/   UI building blocks
-│       ├── services/     watch clients (live + demo), sync, and the account (Sign in with Apple)
+│       ├── services/     watch client, sync, and the account (an anonymous device account)
 │       └── store/        app state (zustand, persisted on device)
-└── server/   Node + TypeScript backend: Sign in with Apple, Postgres, Garmin and COROS (OAuth, workout push, activities)
+└── server/   Node + TypeScript backend: device accounts, Postgres, Garmin and COROS (OAuth, workout push, activities)
 ```
 
 React Native is the same stack Runna uses for its iPhone app. You can run this draft on your phone today with Expo Go, with no Mac needed, and build it for the App Store later with EAS.
@@ -134,7 +134,7 @@ React Native is the same stack Runna uses for its iPhone app. You can run this d
    ```
 3. Scan the QR code with the iPhone camera. The app opens in Expo Go.
 4. Go through setup: Running or Ironman, then the race, date and name, level, sessions per week, training days, long days, double days, injury proneness, current volume and longest sessions, bike and swim fitness (Ironman), and current run times.
-5. To see sync and fine-tuning without Garmin: **Settings (gear on Today) → Load demo history**. This builds a plan that started three weeks ago, with simulated Garmin runs whose key sessions were about 5 % slow, so the *Adjust your paces* suggestion appears on Today.
+5. Connect a watch in **Settings (gear on Today) → Your watch**: pick Garmin or COROS, then Connect. No sign-in: the first connect gives this phone or browser an anonymous account on the server.
 
 Other commands: `npm test` runs the engine tests, `npm run typecheck`, and `npx expo start --web` opens it in a browser.
 
@@ -203,7 +203,7 @@ The server talks to **COROS's official MCP endpoint** (`https://mcp.coros.com/mc
 **Setup:**
 1. Set `PUBLIC_BASE_URL`. `COROS_MCP_URL` can stay at its default.
 2. Start the server.
-3. In the app: **Settings → Your watch → COROS → Real watch → Sign in with Apple → Connect COROS**.
+3. In the app: **Settings → Your watch → COROS → Connect COROS**.
 4. Optional: `npm run coros:schema` in `server/` prints the live tool schemas and a sample of activities, to check `server/src/coros/mapper.ts` against.
 
 **Partner API (later):** COROS's Partner API adds webhooks and training-plan push, and needs an application to api@coros.com. Its credentials plug in through `COROS_CLIENT_ID` / `COROS_CLIENT_SECRET`.
@@ -232,30 +232,34 @@ Garmin's official API needs a server for two reasons. The token exchange require
    npm install
    npm start              # or: npm test
    ```
-4. In the app: **Settings → Your watch → Real watch → server address → Sign in with Apple → Connect Garmin**. You approve on Garmin's page and return to the app.
+4. In the app: **Settings → Your watch → Garmin → Connect Garmin**. You approve on Garmin's page and return to the app.
+
+**Hosted web build (EAS Hosting, added to the home screen):** set `CORS_ORIGINS` on the server to the web build's origin, e.g. `https://train2race.expo.app`. That lets the page call the API and lets Garmin and COROS send the browser back to it after consent. On the web the app leaves the page for the consent screen (no popup) and comes back to its start page.
 
 ### Accounts and database
 * **Database:** set `DATABASE_URL` to a Postgres server (Fly, Render, Railway, Neon, Supabase, RDS…), or leave it unset to use the embedded Postgres in `DATA_DIR` (default `./data/pg`). Migrations live in `server/src/db/migrations.ts` and run when the server starts.
 * **Tokens:** set `TOKEN_ENCRYPTION_KEY` to any long random string, so Garmin, COROS and Apple tokens are encrypted in the database. Keep it safe: without it, users must connect their watches again.
-* **From the draft's JSON file:** `npm run db:import-json -- ./data/db.json`. Device accounts keep their ids and tokens, so installed apps stay signed in until they sign in with Apple.
-* **Sign in with Apple:**
+* **Accounts:** each phone or browser gets an anonymous device account when it first connects a watch (`POST /v1/auth/device`); its session token is the only key. The plan never leaves the device. Clearing the app's data means connecting the watch again.
+* **From the draft's JSON file:** `npm run db:import-json -- ./data/db.json`. Device accounts keep their ids and tokens, so installed apps stay signed in.
+* **Sign in with Apple** (older installs only; the app no longer asks for it, but their sessions keep working):
   1. Enable the *Sign in with Apple* capability for your App ID. `app.json` already has `usesAppleSignIn` and the plugin, so EAS adds the entitlement.
   2. Set `APPLE_AUDIENCES` to your bundle id. Add `host.exp.Exponent` to try it in Expo Go.
   3. For revoking on account deletion, also create a Sign in with Apple key and set `APPLE_TEAM_ID`, `APPLE_KEY_ID` and `APPLE_PRIVATE_KEY`.
-* **Development:** `DEV_LOGIN=1` adds a developer sign-in (shown only in development builds) for the web build and Android, where Apple's sheet doesn't exist. It also allows calls from localhost. Never set it in production.
+* **Development:** `DEV_LOGIN=1` allows calls from localhost (for `npx expo start --web`) and `POST /v1/auth/dev`, used by the server tests. Never set it in production.
 * **Tests against a Postgres server:** `TEST_DATABASE_URL=postgres://… npm run test:postgres` (it empties the tables).
 
 ### Server API (used by the app)
 | Method | Path | |
 |---|---|---|
-| POST | `/v1/auth/apple/nonce` | one-time nonce for the next Apple sign-in → `{ nonce }` |
+| POST | `/v1/auth/device` | new anonymous device account → `{ token, user }` |
+| POST | `/v1/auth/apple/nonce` | one-time nonce for the next Apple sign-in → `{ nonce }` (older installs) |
 | POST | `/v1/auth/apple` | `{ identityToken, nonce, authorizationCode?, fullName?, email? }` → `{ token, user }`. A device account's token in `Authorization` is upgraded or merged. |
-| GET | `/v1/me` | `{ user, needsAppleSignIn }` |
+| GET | `/v1/me` | `{ user }` |
 | POST | `/v1/auth/signout` | ends this session |
 | DELETE | `/v1/account` | deletes the account and its data; revokes Sign in with Apple when configured |
 | POST | `/v1/auth/dev` | development only (`DEV_LOGIN=1`): sign in without Apple |
 | GET | `/v1/watch/{garmin\|coros}/status` | `{ connected, permissions }` |
-| POST | `/v1/watch/{garmin\|coros}/connect` | `{ appRedirectUri }` → `{ authorizeUrl }` |
+| POST | `/v1/watch/{garmin\|coros}/connect` | `{ appRedirectUri }` (an app scheme, or a URL on a `CORS_ORIGINS` origin) → `{ authorizeUrl }` |
 | DELETE | `/v1/watch/{garmin\|coros}` | disconnect |
 | PUT / DELETE | `/v1/watch/{garmin\|coros}/workouts/:id` | create/replace or remove a scheduled workout → `{ externalId, scheduleId, note? }` |
 | GET | `/v1/activities?since=YYYY-MM-DD` | runs, rides and swims from both platforms, with laps and `sport` |
@@ -271,7 +275,7 @@ Garmin's official API needs a server for two reasons. The token exchange require
   * race on any weekday, far-away races, km-only steps, rearranging, race estimates, adjustments, matching and fine-tuning triggers;
   * Ironman 70.3 and full: sessions per sport each week, double days, no two sessions of one sport on a day, growth limits per sport, power in 5 W steps from FTP, swim paces, bricks, race-day legs and estimate, the indoor version, and rides only completing rides;
   * heart-rate ranges from max heart rate (and which zones keep pace), kept through fine-tuning, and on Ironman runs and bricks;
-  * the app's Sign in with Apple flow against a fake server: nonce, device-account upgrade, a cancelled sheet, an ended session, sign-out and account deletion;
+  * the app's device-account flow against a fake server: first use, an existing session, an ended session, an unreachable server and account deletion;
   * easier sessions: fewer reps and +5 s/km for intervals, shorter long runs renamed, a time trial turned into an easy run, the race left alone, rides at 5 % less power in 5 W steps, and the easier version kept through moves and fine-tuning;
   * the treadmill version (times at pace, speeds), per-sport km of a brick, and ticked-off sessions not counting as missed.
 * Server: 43 tests, run both on the embedded Postgres and on a real Postgres 17 server through `pg`.

@@ -1,5 +1,6 @@
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
+import { Platform } from 'react-native';
 import { getSessionToken } from '../account/session';
 import type { CompletedActivity, ISODate, PlannedWorkout } from '@/engine';
 import { PROVIDER_LABEL } from './types';
@@ -13,7 +14,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
-    /** 'signed_out' or 'apple_required' when the server wants a (new) Sign in with Apple. */
+    /** 'signed_out' when this phone has no (valid) session on the server. */
     public code?: string,
   ) {
     super(message);
@@ -32,10 +33,10 @@ export class LiveWatchClient implements WatchClient {
     return `/v1/watch/${this.provider}`;
   }
 
-  /** The session from Sign in with Apple (Settings → Your watch). */
+  /** This phone's session (made when the watch is first connected, see ensureAccount). */
   private async token(): Promise<string> {
     const token = await getSessionToken(this.baseUrl);
-    if (!token) throw new ApiError(401, 'Sign in with Apple to connect your watch.', 'signed_out');
+    if (!token) throw new ApiError(401, 'Connect your watch in Settings.', 'signed_out');
     return token;
   }
 
@@ -70,12 +71,17 @@ export class LiveWatchClient implements WatchClient {
   }
 
   async connect(): Promise<boolean> {
+    if (Platform.OS === 'web') {
+      // Web (also when added to the home screen): popups are blocked or lose their opener there,
+      // so leave the page for the consent screen. The server sends the browser back to the start
+      // page with ?status=…, which finishWebConnect picks up. The origin must be in CORS_ORIGINS.
+      const { authorizeUrl } = await this.startConnect(`${window.location.origin}/`);
+      window.location.assign(authorizeUrl);
+      return false;
+    }
     // In Expo Go this is exp://…/--/watch-connected, in a build runplan://watch-connected
     const appRedirectUri = Linking.createURL('watch-connected');
-    const { authorizeUrl } = await this.req<{ authorizeUrl: string }>(`${this.root}/connect`, {
-      method: 'POST',
-      body: JSON.stringify({ appRedirectUri }),
-    });
+    const { authorizeUrl } = await this.startConnect(appRedirectUri);
     const result = await WebBrowser.openAuthSessionAsync(authorizeUrl, appRedirectUri);
     if (result.type !== 'success') return false;
     const { queryParams } = Linking.parse(result.url);
@@ -83,6 +89,10 @@ export class LiveWatchClient implements WatchClient {
       throw new Error(String(queryParams?.message ?? `${PROVIDER_LABEL[this.provider]} did not grant access`));
     }
     return true;
+  }
+
+  private startConnect(appRedirectUri: string) {
+    return this.req<{ authorizeUrl: string }>(`${this.root}/connect`, { method: 'POST', body: JSON.stringify({ appRedirectUri }) });
   }
 
   async disconnect(): Promise<void> {

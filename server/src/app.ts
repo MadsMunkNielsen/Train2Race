@@ -76,12 +76,18 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   /** The client id the app's Apple tokens are issued for (its bundle id). */
   const appleClientId = cfg.apple.audiences.find((a) => a !== EXPO_GO) ?? cfg.apple.audiences[0];
 
-  /** The app passes where to send the user after consent; only its own schemes are allowed. */
+  /** The app passes where to send the user after consent: its own link schemes, or a web build in CORS_ORIGINS. */
   const validRedirect = (req: Request, res: Response): string | undefined => {
     const appRedirectUri = String(req.body?.appRedirectUri ?? '');
     const scheme = appRedirectUri.split(':')[0];
-    if (!appRedirectUri || !cfg.allowedAppSchemes.includes(scheme)) {
-      res.status(400).json({ error: `appRedirectUri must use one of: ${cfg.allowedAppSchemes.join(', ')}` });
+    let origin = '';
+    try {
+      origin = new URL(appRedirectUri).origin;
+    } catch {
+      // not a URL
+    }
+    if (!appRedirectUri || !(cfg.allowedAppSchemes.includes(scheme) || cfg.corsOrigins.includes(origin))) {
+      res.status(400).json({ error: `appRedirectUri must use one of: ${[...cfg.allowedAppSchemes, ...cfg.corsOrigins].join(', ')}` });
       return undefined;
     }
     return appRedirectUri;
@@ -94,8 +100,8 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   // ---------------------------------------------------------------------------
   // App API
 
-  /** Signed in with a session token, from Apple or (old installs) a device account. */
-  const session = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  /** Signed in with a session token: a device account, or an older Sign in with Apple account. */
+  const auth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
     const token = bearer(req);
     const user = token ? await store.findUserBySession(token) : undefined;
     if (!user) {
@@ -107,18 +113,17 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
     next();
   };
 
-  /** Signed in with Apple. Device accounts from before Sign in with Apple must sign in first. */
-  const auth = (req: AuthedRequest, res: Response, next: NextFunction) =>
-    session(req, res, () => {
-      if (!req.user!.appleSub) {
-        res.status(401).json({ error: 'Sign in with Apple to continue.', code: 'apple_required' });
-        return;
-      }
-      next();
-    });
-
   // ---------------------------------------------------------------------------
-  // Accounts: Sign in with Apple
+  // Accounts
+
+  /** An anonymous account for this phone or browser: its session token is the only key. */
+  // ponytail: no rate limit, so anyone can create empty accounts; add one per IP if that gets abused.
+  app.post('/v1/auth/device', async (_req, res) => {
+    const user = await store.createUser();
+    res.json({ token: await store.createSession(user.id), user: publicUser(user) });
+  });
+
+  // Sign in with Apple (older installs; the app no longer asks for it)
 
   /** A one-time nonce for the next Apple sign-in. The app passes it to Apple, which puts it in the token. */
   app.post('/v1/auth/apple/nonce', async (_req, res) => {
@@ -193,17 +198,17 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
     res.json({ token: await store.createSession(user.id), user: publicUser(user) });
   });
 
-  app.get('/v1/me', session, (req: AuthedRequest, res) => {
-    res.json({ user: publicUser(req.user!), needsAppleSignIn: !req.user!.appleSub });
+  app.get('/v1/me', auth, (req: AuthedRequest, res) => {
+    res.json({ user: publicUser(req.user!) });
   });
 
-  app.post('/v1/auth/signout', session, async (req: AuthedRequest, res) => {
+  app.post('/v1/auth/signout', auth, async (req: AuthedRequest, res) => {
     await store.deleteSession(req.token!);
     res.status(204).end();
   });
 
   /** Deletes the account: watch connections, pushed-workout ids, synced activities, sessions, and Sign in with Apple. */
-  app.delete('/v1/account', session, async (req: AuthedRequest, res) => {
+  app.delete('/v1/account', auth, async (req: AuthedRequest, res) => {
     const userId = req.user!.id;
     const api = await apiFor(userId);
     if (api) {

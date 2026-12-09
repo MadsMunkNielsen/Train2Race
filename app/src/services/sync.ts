@@ -1,9 +1,9 @@
+import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { addDays, hasBike, hasRun, indoorVersion, todayISO, treadmillVersion } from '@/engine';
 import type { PlannedWorkout, WorkoutStep } from '@/engine';
 import { useAppStore } from '@/store/appStore';
 import type { WatchState } from '@/store/appStore';
-import { DemoWatchClient } from './watch/demoClient';
 import { ApiError, LiveWatchClient } from './watch/liveClient';
 import type { WatchClient } from './watch/types';
 
@@ -13,8 +13,26 @@ export const PUSH_WINDOW_DAYS = 7;
 export const useSyncStore = create<{ syncing: boolean }>(() => ({ syncing: false }));
 
 export function getWatchClient(g: WatchState = useAppStore.getState().watch): WatchClient {
-  if (g.mode === 'live' && g.serverUrl) return new LiveWatchClient(g.serverUrl, g.provider);
-  return new DemoWatchClient();
+  return new LiveWatchClient(g.serverUrl, g.provider);
+}
+
+/**
+ * Web: the watch's consent page sends the browser back to the start page with
+ * ?status=connected or ?status=error&message=… (see LiveWatchClient.connect). Call once on launch.
+ */
+export async function finishWebConnect(): Promise<void> {
+  if (Platform.OS !== 'web') return;
+  const q = new URLSearchParams(window.location.search);
+  const status = q.get('status');
+  if (!status) return;
+  window.history.replaceState(null, '', window.location.pathname);
+  const { setWatch } = useAppStore.getState();
+  if (status !== 'connected') {
+    setWatch({ lastError: q.get('message') ?? 'Could not connect your watch.' });
+    return;
+  }
+  setWatch({ connected: true, lastError: undefined });
+  await syncWatch();
 }
 
 /** The indoor version of a session: rides on a trainer and runs on a treadmill, in minutes instead of km. */
@@ -147,11 +165,11 @@ export async function syncWatch(): Promise<SyncSummary> {
     return { pulled, pushed, deleted };
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
-      // Signed out, or a device account from before Sign in with Apple.
+      // The session ended (e.g. the account was deleted): connect again from Settings.
       useAppStore.getState().setWatch({
         account: undefined,
-        needsAppleSignIn: e.code === 'apple_required',
-        lastError: 'Sign in with Apple to keep your watch in sync.',
+        connected: false,
+        lastError: 'Your watch connection ended. Connect it again in Settings.',
       });
     } else {
       useAppStore.getState().setWatch({ lastError: e instanceof Error ? e.message : String(e) });

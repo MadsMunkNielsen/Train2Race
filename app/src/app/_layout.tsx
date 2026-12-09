@@ -10,7 +10,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useLayoutEffect } from 'react';
 import { AppState, useColorScheme, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { syncWatch } from '@/services/sync';
+import { finishWebConnect, syncWatch } from '@/services/sync';
 import { useAppStore, useHydrated } from '@/store/appStore';
 import { C, currentScheme, F, setPalette } from '@/theme';
 import { useSchemeStore } from '@/theme/scheme';
@@ -38,6 +38,7 @@ export default function RootLayout() {
   // Sync with the watch on launch and whenever the app comes to the foreground.
   useEffect(() => {
     if (!hydrated) return;
+    finishWebConnect().catch(() => undefined);
     const run = () => {
       const g = useAppStore.getState().watch;
       if (g.connected && g.autoSync) syncWatch().catch(() => undefined);

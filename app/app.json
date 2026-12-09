@@ -8,8 +8,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.example.runplan",
-      "usesAppleSignIn": true
+      "bundleIdentifier": "com.example.runplan"
     },
     "android": {
       "adaptiveIcon": {
@@ -29,8 +28,7 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      "expo-web-browser",
-      "expo-apple-authentication"
+      "expo-web-browser"
     ],
     "extra": {
       "router": {

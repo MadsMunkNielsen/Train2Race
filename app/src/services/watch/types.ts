@@ -23,9 +23,8 @@ export interface PushResult {
 }
 
 /**
- * Everything the app needs from a watch platform. The live implementation
- * talks to the Train2Race server (which holds the Garmin / COROS tokens); the
- * demo implementation simulates a watch on-device.
+ * Everything the app needs from a watch platform, implemented by LiveWatchClient,
+ * which talks to the Train2Race server (it holds the Garmin / COROS tokens).
  */
 export interface WatchClient {
   status(): Promise<WatchStatus>;
