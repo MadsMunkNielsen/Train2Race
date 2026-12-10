@@ -7,7 +7,7 @@ import { SuggestionCard } from '@/components/SuggestionCard';
 import { TabHeader } from '@/components/TabHeader';
 import { GUIDE_ORDER, TRI_GUIDE_ORDER } from '@/content/guides';
 import { ActivityBadge, Button, Card, Divider, Grad, Icon, Metric, Section, TypeBadge, Txt, tick } from '@/components/ui';
-import { WatchBadge, WeekStrip, WorkoutRow, headline } from '@/components/workout';
+import { ActivityRow, WatchBadge, WeekStrip, WorkoutRow, headline } from '@/components/workout';
 import { amountOf, amountText, doneAmountOf, isTriPlan, sizeMetric, sizeText } from '@/components/measure';
 import {
   RACE_LABEL,
@@ -94,6 +94,14 @@ export default function TodayScreen() {
           <Card pad={false} style={{ marginTop: S.md, paddingVertical: 4 }}>
             {otherToday.map((w) => (
               <WorkoutRow key={w.id} workout={w} status={view.statusOf(w)} onPress={() => open(w)} date />
+            ))}
+          </Card>
+        ) : null}
+        {/* Synced today but not connected to a session (the rest-day card lists them itself). */}
+        {todayWorkout && view.extrasOn(today).length ? (
+          <Card pad={false} style={{ marginTop: S.md, paddingVertical: 4 }}>
+            {view.extrasOn(today).map((a) => (
+              <ActivityRow key={a.id} activity={a} onPress={() => router.push(`/run/${a.id}`)} />
             ))}
           </Card>
         ) : null}

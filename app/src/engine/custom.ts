@@ -44,19 +44,22 @@ export function ownSports(p: UserProfile): Sport[] {
 export interface NamedTarget {
   zone: Zone;
   label: string;
-  /** s/km for runs, watts for rides, s/100 m for swims. */
-  value: number;
+  /** s/km for runs, watts for rides, s/100 m for swims; missing when the setup left that fitness out. */
+  value?: number;
 }
 
 const RUN_ZONES: Zone[] = ['easy', 'steady', 'marathon', 'half', 'threshold', 'tenK', 'fiveK', 'interval', 'repetition'];
 const BIKE_ZONES = ['pRecovery', 'pEndurance', 'pTempo', 'pSweetSpot', 'pThreshold', 'pVo2'] as const;
 const SWIM_ZONES = ['sEasy', 'sSteady', 'sCss', 'sFast'] as const;
 
-/** The named targets for a sport, or none when the setup left that fitness out. */
+/**
+ * The kinds of step for a sport (easy, threshold, interval …), each with its target when the setup gave
+ * that fitness. Without it the kind still names and colours the step, done by feel or at a typed-in target.
+ */
 export function namedTargets(sport: Sport, t: OwnTargets): NamedTarget[] {
-  if (sport === 'run') return t.vdot ? RUN_ZONES.map((z) => ({ zone: z, label: ZONE_LABEL[z], value: targetPace(z, t.vdot!)! })) : [];
-  if (sport === 'bike') return t.ftp ? BIKE_ZONES.map((z) => ({ zone: z, label: ZONE_LABEL[z], value: round5(t.ftp! * POWER_SHARE[z]) })) : [];
-  return t.css ? SWIM_ZONES.map((z) => ({ zone: z, label: ZONE_LABEL[z], value: swimPaceFor({ css: t.css!, distance: 'im703' }, z) })) : [];
+  if (sport === 'run') return RUN_ZONES.map((z) => ({ zone: z, label: ZONE_LABEL[z], value: t.vdot ? targetPace(z, t.vdot) : undefined }));
+  if (sport === 'bike') return BIKE_ZONES.map((z) => ({ zone: z, label: ZONE_LABEL[z], value: t.ftp ? round5(t.ftp * POWER_SHARE[z]) : undefined }));
+  return SWIM_ZONES.map((z) => ({ zone: z, label: ZONE_LABEL[z], value: t.css ? swimPaceFor({ css: t.css, distance: 'im703' }, z) : undefined }));
 }
 
 export function targetText(sport: Sport, value: number): string {

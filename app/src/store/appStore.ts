@@ -14,6 +14,7 @@ import {
   demoStartDate,
   liftedSteps,
   simulateHistory,
+  sportFits,
   moveCustomSession,
   matchActivities,
   todayISO,
@@ -91,6 +92,8 @@ interface AppState {
   indoor: Record<string, boolean>;
   /** Gym sessions: the sets the athlete logged (what they lifted), by session. */
   gymLog: Record<string, GymLog>;
+  /** Synced activities connected to a session by hand (the watch didn't link them): workout id -> activity id. */
+  links: Record<string, string>;
   suggestions: Suggestion[];
   watch: WatchState;
   /** Light, dark, or follow the phone. */
@@ -104,6 +107,8 @@ interface AppState {
   resetPlan(): void;
   setSkipped(workoutId: string, skipped: boolean): void;
   setDone(workoutId: string, done: boolean): void;
+  /** Connects a synced activity to a session (taking it off any other session), or disconnects it (undefined). */
+  setLink(workoutId: string, activityId: string | undefined): void;
   /** "Not feeling 100% today": swap in an easier version of the session, or go back to the full one. */
   setEased(workoutId: string, eased: boolean): void;
   setIndoor(workoutId: string, indoor: boolean): void;
@@ -145,13 +150,15 @@ export interface SyncedState {
   indoor: Record<string, boolean>;
   /** Missing in saves from before gym logging. */
   gymLog?: Record<string, GymLog>;
+  /** Missing in saves from before connecting by hand. */
+  links?: Record<string, string>;
   suggestions: Suggestion[];
   watch: Pick<WatchState, 'provider' | 'connected' | 'autoSync' | 'records'>;
 }
 
 export function syncedState(s: AppState = useAppStore.getState()): SyncedState {
   const { provider, connected, autoSync, records } = s.watch;
-  return { planInput: s.planInput, skipped: s.skipped, done: s.done, indoor: s.indoor, gymLog: s.gymLog, suggestions: s.suggestions, watch: { provider, connected, autoSync, records } };
+  return { planInput: s.planInput, skipped: s.skipped, done: s.done, indoor: s.indoor, gymLog: s.gymLog, links: s.links, suggestions: s.suggestions, watch: { provider, connected, autoSync, records } };
 }
 
 /**
@@ -169,6 +176,7 @@ export function applySyncedState(d: SyncedState | null, stateAt: string | undefi
     done: d?.done ?? {},
     indoor: d?.indoor ?? {},
     gymLog: d?.gymLog ?? {},
+    links: d?.links ?? {},
     suggestions: d?.suggestions ?? [],
     watch: account?.username || !d ? watch : { ...watch, ...d.watch, lastSyncAt: undefined, lastError: undefined },
   });
@@ -189,6 +197,7 @@ export function clearAccountData() {
     done: {},
     indoor: {},
     gymLog: {},
+    links: {},
     suggestions: [],
     watch: { ...watch, connected: false, records: {}, lastSyncAt: undefined, lastError: undefined },
   });
@@ -211,6 +220,7 @@ export const useAppStore = create<AppState>()(
       done: {},
       indoor: {},
       gymLog: {},
+      links: {},
       suggestions: [],
       watch: { provider: 'garmin', serverUrl: SERVER_URL, connected: false, autoSync: true, records: {} },
       appearance: 'system',
@@ -245,6 +255,7 @@ export const useAppStore = create<AppState>()(
           done: gym ? Object.fromEntries(gym.custom.map((c) => [c.id, true])) : {},
           indoor: {},
           gymLog: gym?.log ?? {},
+          links: {},
           suggestions: [],
           watch: { ...get().watch, records: {} },
         });
@@ -273,6 +284,7 @@ export const useAppStore = create<AppState>()(
           done: {},
           indoor: {},
           gymLog: {},
+          links: {},
           suggestions: [],
           watch: { ...get().watch, records: {} },
         });
@@ -308,6 +320,13 @@ export const useAppStore = create<AppState>()(
         set({ done: next, skipped });
       },
 
+      setLink(workoutId, activityId) {
+        // One session per activity: connecting it here takes it off any other session.
+        const links = Object.fromEntries(Object.entries(get().links).filter(([w, a]) => w !== workoutId && a !== activityId));
+        if (activityId) links[workoutId] = activityId;
+        set({ links });
+      },
+
       setEased(workoutId, eased) {
         const { plan, planInput } = get();
         if (!plan || !planInput) return;
@@ -329,6 +348,7 @@ export const useAppStore = create<AppState>()(
             activities,
             skipped: get().skipped,
             done: get().done,
+            links: get().links,
             suggestions,
             today: todayISO(),
           });
@@ -424,6 +444,7 @@ export const useAppStore = create<AppState>()(
         done: s.done,
         indoor: s.indoor,
         gymLog: s.gymLog,
+        links: s.links,
         suggestions: s.suggestions,
         watch: s.watch,
         appearance: s.appearance,
@@ -463,6 +484,8 @@ export interface PlanView {
   workoutsOn(date: ISODate): PlannedWorkout[];
   /** Synced runs, rides and swims on a date that are not part of the plan (shown grey). */
   extrasOn(date: ISODate): CompletedActivity[];
+  /** Grey activities a session can be connected to: its sport, within a week of its day, newest first. */
+  connectable(w: PlannedWorkout): CompletedActivity[];
   /** Done gym sessions as they were done: logged sets with what was lifted, else the planned sets. */
   liftSessions: { date: ISODate; blocks: WorkoutBlock[] }[];
 }
@@ -474,10 +497,11 @@ export function usePlanView(): PlanView | undefined {
   const skipped = useAppStore((s) => s.skipped);
   const done = useAppStore((s) => s.done);
   const gymLog = useAppStore((s) => s.gymLog);
+  const links = useAppStore((s) => s.links);
   const today = todayISO();
   return useMemo(() => {
     if (!plan) return undefined;
-    const matches = matchActivities(plan.workouts, activities);
+    const matches = matchActivities(plan.workouts, activities, links);
     const extras = unmatchedByDate(activities, matches);
     const byDate = new Map<ISODate, PlannedWorkout[]>();
     for (const w of plan.workouts) byDate.set(w.date, [...(byDate.get(w.date) ?? []), w]);
@@ -491,9 +515,14 @@ export function usePlanView(): PlanView | undefined {
       workoutOn: (date) => byDate.get(date)?.find((w) => w.slot !== 'pm'),
       workoutsOn: (date) => byDate.get(date) ?? [],
       extrasOn: (date) => extras.get(date) ?? [],
+      connectable: (w) =>
+        [...extras.values()]
+          .flat()
+          .filter((a) => sportFits(w, a.sport) && Math.abs(diffDays(a.date, w.date)) <= 7)
+          .reverse(),
       liftSessions: plan.workouts
         .filter((w) => w.type === 'gym' && statusOf(w) === 'completed')
         .map((w) => ({ date: w.date, blocks: gymLog[w.id] ? liftedSteps(w.blocks, gymLog[w.id]) : w.blocks })),
     };
-  }, [plan, activities, skipped, done, gymLog, today]);
+  }, [plan, activities, skipped, done, gymLog, links, today]);
 }

@@ -244,6 +244,15 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
       }),
     });
   const removeMain = (i: number) => set({ main: draft.main.filter((_, k) => k !== i) });
+  /** Swaps a main step or repeat with its neighbour; undefined at the ends. */
+  const moveMain = (i: number, j: number) =>
+    j < 0 || j >= draft.main.length
+      ? undefined
+      : () => {
+          const main = [...draft.main];
+          [main[i], main[j]] = [main[j], main[i]];
+          set({ main });
+        };
   // Gym: the exercise library, opened to add an exercise or swap one.
   const [library, setLibrary] = useState<{ onPick: (name: string, d: StepDuration) => void }>();
   const pickExercise = (onPick: (name: string, d: StepDuration) => void) => setLibrary({ onPick });
@@ -331,6 +340,8 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
               onChange={(s) => updateMain([i], () => s)}
               onRemove={() => removeMain(i)}
               onSwap={() => pickExercise((name, d) => updateMain([i], (s) => swapExercise(s, name, d)))}
+              onUp={moveMain(i, i - 1)}
+              onDown={moveMain(i, i + 1)}
             />
           ) : (
             <Card key={i} style={styles.repeat}>
@@ -344,6 +355,7 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
                   onMinus={() => set({ main: draft.main.map((x, k) => (k === i && x.kind === 'repeat' ? { ...x, count: Math.max(2, x.count - 1) } : x)) })}
                   onPlus={() => set({ main: draft.main.map((x, k) => (k === i && x.kind === 'repeat' ? { ...x, count: Math.min(30, x.count + 1) } : x)) })}
                 />
+                <MoveButtons onUp={moveMain(i, i - 1)} onDown={moveMain(i, i + 1)} />
                 <RemoveButton onPress={() => removeMain(i)} />
               </View>
               {b.steps.map((s, j) => (
@@ -432,6 +444,8 @@ function StepCard({
   onChange,
   onRemove,
   onSwap,
+  onUp,
+  onDown,
   nested,
 }: {
   step: WorkoutStep;
@@ -442,9 +456,11 @@ function StepCard({
   onRemove?: () => void;
   /** Gym: replace the exercise with one from the library. */
   onSwap?: () => void;
+  onUp?: () => void;
+  onDown?: () => void;
   nested?: boolean;
 }) {
-  if (sport === 'gym') return <GymStepCard step={step} onChange={onChange} onRemove={onRemove} onSwap={onSwap} nested={nested} />;
+  if (sport === 'gym') return <GymStepCard step={step} onChange={onChange} onRemove={onRemove} onSwap={onSwap} onUp={onUp} onDown={onDown} nested={nested} />;
   const rest = isRest(step);
   const named = rest ? [] : namedTargets(sport, t);
   const value = stepValue(step);
@@ -478,6 +494,7 @@ function StepCard({
         <Txt v="title" style={{ flex: 1 }}>
           {title}
         </Txt>
+        <MoveButtons onUp={onUp} onDown={onDown} />
         {onRemove ? <RemoveButton onPress={onRemove} /> : null}
       </View>
 
@@ -516,12 +533,15 @@ function StepCard({
       ) : (
         <>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} style={{ marginTop: S.md }}>
+            {/* The kind of step; with the athlete's fitness known it also sets that kind's target. */}
             {named.map((n) => {
-              const on = value === n.value && step.zone === n.zone;
+              const on = step.zone === n.zone && (n.value === undefined || value === n.value);
               return (
-                <Pressable key={n.zone} onPress={() => setTarget(n.value, n.zone)} style={[styles.chip, on && styles.chipOn]}>
+                <Pressable key={n.zone} onPress={() => setTarget(n.value ?? value, n.zone)} style={[styles.chip, on && styles.chipOn]}>
                   <Text style={[styles.chipLabel, on && styles.chipTextOn]}>{n.label}</Text>
-                  <Text style={[styles.chipValue, on && styles.chipTextOn]}>{targetText(sport, n.value).replace(/ \/(km|100 m)$/, '')}</Text>
+                  {n.value !== undefined ? (
+                    <Text style={[styles.chipValue, on && styles.chipTextOn]}>{targetText(sport, n.value).replace(/ \/(km|100 m)$/, '')}</Text>
+                  ) : null}
                 </Pressable>
               );
             })}
@@ -568,12 +588,16 @@ function GymStepCard({
   onChange,
   onRemove,
   onSwap,
+  onUp,
+  onDown,
   nested,
 }: {
   step: WorkoutStep;
   onChange: (s: WorkoutStep) => void;
   onRemove?: () => void;
   onSwap?: () => void;
+  onUp?: () => void;
+  onDown?: () => void;
   nested?: boolean;
 }) {
   const rest = step.zone === 'rest';
@@ -601,6 +625,7 @@ function GymStepCard({
             <Icon name="format-list-bulleted" size={20} color={C.ink2} />
           </Pressable>
         ) : null}
+        <MoveButtons onUp={onUp} onDown={onDown} />
         {onRemove ? <RemoveButton onPress={onRemove} /> : null}
       </View>
       <View style={styles.durRow}>
@@ -754,6 +779,32 @@ function RemoveButton({ onPress }: { onPress: () => void }) {
   );
 }
 
+/** Up and down arrows to reorder the session; hidden when there is nothing to move past. */
+function MoveButtons({ onUp, onDown }: { onUp?: () => void; onDown?: () => void }) {
+  if (!onUp && !onDown) return null;
+  return (
+    <View style={styles.move}>
+      {([['chevron-up', 'Move up', onUp], ['chevron-down', 'Move down', onDown]] as const).map(([icon, label, fn]) => (
+        <Pressable
+          key={icon}
+          onPress={() => {
+            tick();
+            fn?.();
+          }}
+          disabled={!fn}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ disabled: !fn }}
+          style={!fn && { opacity: 0.25 }}
+        >
+          <Icon name={icon} size={22} color={C.ink2} />
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
 function AddButton({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.addBtn, pressed && { opacity: 0.7 }]} accessibilityRole="button" accessibilityLabel={`Add ${label}`}>
@@ -851,6 +902,7 @@ const styles = themed(() =>
     repeat: { padding: S.md },
     repeatHead: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
     addRow: { flexDirection: 'row', gap: S.sm },
+    move: { flexDirection: 'row', gap: 2, marginLeft: S.sm },
     addBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 44, borderRadius: R.tile, backgroundColor: C.fill },
     addText: { fontFamily: F.semibold, fontSize: 15, color: C.ink },
     emptyBadge: { width: 40, height: 40, borderRadius: 13, borderWidth: 1.5, borderStyle: 'dashed', borderColor: C.ink3, alignItems: 'center', justifyContent: 'center' },

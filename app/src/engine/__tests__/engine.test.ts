@@ -533,6 +533,21 @@ describe('matching and analysis', () => {
     expect(matchActivities(plan.workouts, [run('a', interval.date)]).get(interval.id)?.id).toBe('a');
   });
 
+  it('connects an activity to a session by hand, once', () => {
+    const run = (id: string, date: string): CompletedActivity => ({ id, source: 'demo', startTime: `${date}T07:00:00`, date, distanceM: 9000, durationS: 2800 });
+    const rest = addDays(interval.date, -1);
+    const acts = [run('early', rest), run('same', interval.date)];
+    // The rest-day run completes the interval session; the same-day run is then left grey.
+    const m = matchActivities(plan.workouts, acts, { [interval.id]: 'early' });
+    expect(m.get(interval.id)?.id).toBe('early');
+    expect(unmatchedByDate(acts, m).get(interval.date)?.map((a) => a.id)).toEqual(['same']);
+    // One activity, two links: only the first counts. Links to a missing session or activity are ignored.
+    const other = plan.workouts.find((w) => w.date > interval.date)!;
+    const twice = matchActivities(plan.workouts, acts, { [interval.id]: 'early', [other.id]: 'early', gone: 'same', [plan.workouts[0].id]: 'nope' });
+    expect([...twice.values()].filter((a) => a.id === 'early')).toHaveLength(1);
+    expect(twice.get(other.id)).toBeUndefined();
+  });
+
   it('picks the morning or evening session of a double day by start time', () => {
     const p = generatePlan({ ...baseProfile, runsPerWeek: 5, level: 'pro', doubleDays: [1, 3] }, { createdAt: 'fixed' });
     const pm = p.workouts.find((w) => w.slot === 'pm')!;
@@ -1179,7 +1194,7 @@ describe('own programs', () => {
   it('offers named targets only when the fitness is known', () => {
     const t = ownTargets(own());
     expect(namedTargets('run', t).find((n) => n.zone === 'threshold')!.value).toBe(paceRangeForZone('threshold', t.vdot!)!.target);
-    expect(namedTargets('bike', t)).toEqual([]); // no FTP
+    expect(namedTargets('bike', t).every((n) => n.value === undefined)).toBe(true); // no FTP: the kinds without watts
     expect(namedTargets('bike', ownTargets(own(undefined, 250))).find((n) => n.zone === 'pEndurance')!.value).toBe(170);
     // No race time: run templates are by feel.
     const feel = templates('run', ownTargets(own([])));

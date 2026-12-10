@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Card, Grad, Icon, IconButton, Metric, Section, Segmented, Txt, tick } from '@/components/ui';
+import { ActivityBadge, Button, Card, Grad, Icon, IconButton, Metric, Section, Segmented, Txt, tick } from '@/components/ui';
 import type { IconName } from '@/components/ui';
 import { RouteTrace, WatchBadge, StepList, StructureChart, headline } from '@/components/workout';
 import { GymResult } from '@/components/Gym';
@@ -27,6 +27,7 @@ import {
   canEase,
   hasBike,
   hasRun,
+  legsOf,
   workoutSport,
 } from '@/engine';
 import type { CompletedActivity, ISODate, StepResult, Trains, Zone } from '@/engine';
@@ -58,6 +59,9 @@ export default function WorkoutScreen() {
   // A coach looks at an athlete's session: ticking off, skipping, easing and indoors are the athlete's calls.
   const coach = useAppStore((s) => !!s.account?.username);
   const gymLog = useAppStore((s) => (id ? s.gymLog[id] : undefined));
+  const linkId = useAppStore((s) => (id ? s.links[id] : undefined));
+  const setLink = useAppStore((s) => s.setLink);
+  const [connecting, setConnecting] = useState(false);
 
   const back = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
@@ -77,6 +81,8 @@ export default function WorkoutScreen() {
   const act = view.matches.get(workout.id);
   const analysis = act ? analyzeWorkout(workout, act) : undefined;
   const byHand = view.doneByHand(workout);
+  // Connected by hand to a synced activity (the watch didn't link it): tap again to disconnect.
+  const byLink = !!act && legsOf(act).some((l) => l.id === linkId);
   const eased = !!workout.eased;
   const future = workout.date > view.today;
   const isRace = workout.type === 'race';
@@ -291,6 +297,19 @@ export default function WorkoutScreen() {
               resync();
             }}
           />
+          {workout.type === 'gym' ? null : (
+            <ActionButton
+              icon="link-variant"
+              label={byLink ? 'Connected' : 'Connect session'}
+              on={byLink}
+              disabled={future || (!!act && !byLink)}
+              onPress={() => {
+                tick();
+                if (byLink) setLink(workout.id, undefined);
+                else setConnecting(true);
+              }}
+            />
+          )}
           <ActionButton
             icon="debug-step-over"
             label={status === 'skipped' ? 'Skipped' : 'Skip workout'}
@@ -322,12 +341,25 @@ export default function WorkoutScreen() {
             <Text style={styles.noteStrong}>Easier today: </Text>
             {workout.eased!.note}.{coach ? '' : ' Tap "Easier today" again for the full session.'}
           </Note>
+        ) : byLink ? (
+          <Note icon="link-variant">Connected by hand to your {SPORT_NAME[act!.sport ?? 'run'].toLowerCase()} from {startedAt(act!, view.today)}. {'Tap "Connected" to disconnect it.'}</Note>
         ) : byHand && !gymLog ? (
           <Note icon="check">Ticked off by hand.{coach || workout.type === 'gym' ? '' : ' If you ran with a watch, the run still shows here when it syncs.'}</Note>
         ) : status === 'skipped' ? (
           <Note icon="debug-step-over">Skipped{coach ? '.' : `${connected ? ' and taken off your watch' : ''}. Tap "Skipped" to put it back.`}</Note>
         ) : null}
         {workout.note ? <Note icon="dumbbell">{workout.note}</Note> : null}
+        <Sheet open={connecting} onClose={() => setConnecting(false)} title="Connect an activity">
+          <ConnectList
+            activities={connecting ? view.connectable(workout) : []}
+            today={view.today}
+            onPick={(a) => {
+              tick();
+              setLink(workout.id, a.id);
+              setConnecting(false);
+            }}
+          />
+        </Sheet>
 
         {indoorable && !coach && status !== 'completed' && status !== 'skipped' ? (
           <View style={{ marginTop: S.lg }}>
@@ -545,6 +577,35 @@ function ActionButton({
   );
 }
 
+/** Synced activities no session claimed, to connect one to this session by hand. */
+function ConnectList({ activities, today, onPick }: { activities: CompletedActivity[]; today: ISODate; onPick: (a: CompletedActivity) => void }) {
+  if (!activities.length) {
+    return <Txt v="bodyReg">No unconnected activities from the week around this session. They show up here once your watch has synced them.</Txt>;
+  }
+  return (
+    <ScrollView style={{ maxHeight: 420 }}>
+      {activities.map((a) => (
+        <Pressable key={a.id} onPress={() => onPick(a)} accessibilityRole="button" style={({ pressed }) => [styles.pick, pressed && { opacity: 0.6 }]}>
+          <ActivityBadge sport={a.sport} size={40} />
+          <View style={{ flex: 1 }}>
+            <Txt v="title" numberOfLines={1}>
+              {a.name || SPORT_NAME[a.sport ?? 'run']}
+            </Txt>
+            <Txt v="small">{startedAt(a, today)}</Txt>
+          </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Txt v="title">{a.sport === 'swim' ? `${a.distanceM} m` : `${(a.distanceM / 1000).toFixed(2)} km`}</Txt>
+            <Txt v="small">
+              {formatClock(a.durationS)} · {legSpeed(a)}
+              {a.avgHr ? ` · ${a.avgHr} bpm` : ''}
+            </Txt>
+          </View>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
+
 /** "Today · 16.50": when the run started, in the phone's own clock format. */
 function startedAt(act: CompletedActivity, today: ISODate): string {
   const day = act.date === today ? 'Today' : act.date === addDays(today, -1) ? 'Yesterday' : formatShortDate(act.date);
@@ -685,6 +746,7 @@ const styles = themed(() => StyleSheet.create({
   },
   actionLabel: { fontFamily: F.semibold, fontSize: 13, color: C.ink, textAlign: 'center', maxWidth: 104 },
   ownRow: { flexDirection: 'row', gap: S.sm },
+  pick: { flexDirection: 'row', alignItems: 'center', gap: S.md, paddingVertical: S.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line },
   small: { flex: 1, alignItems: 'center', gap: 4, paddingVertical: S.sm, borderRadius: R.tile, backgroundColor: C.card },
   smallText: { fontFamily: F.semibold, fontSize: 12, color: C.ink },
   note: { flexDirection: 'row', gap: S.sm, backgroundColor: C.card, borderRadius: R.tile, padding: S.md, marginTop: S.lg },

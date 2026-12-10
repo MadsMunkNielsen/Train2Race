@@ -34,6 +34,8 @@ export interface AdaptationInput {
   skipped: Record<string, boolean>;
   /** Sessions ticked off by hand: done, though no watch activity shows it. */
   done?: Record<string, boolean>;
+  /** Sessions connected by hand to a synced activity: workout id -> activity id. */
+  links?: Record<string, string>;
   suggestions: Suggestion[];
   today: ISODate;
 }
@@ -51,7 +53,7 @@ export function computeSuggestions(input: AdaptationInput): Suggestion[] {
   const { plan, activities, suggestions, today } = input;
   if (!activities.length) return [];
 
-  const matches = matchActivities(plan.workouts, activities);
+  const matches = matchActivities(plan.workouts, activities, input.links);
   const windowStart = addDays(today, -LOOKBACK_DAYS);
   const tomorrow = addDays(today, 1);
 

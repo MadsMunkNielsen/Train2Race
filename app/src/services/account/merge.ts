@@ -3,11 +3,11 @@ import type { PlanInput, SyncedState } from '@/store/appStore';
 // One plan can change in several places: the athlete's phones and their coach's. A phone saves only
 // if nobody saved since it last loaded. When someone did, it takes that save and puts back the
 // parts it changed itself, so a coach's new sessions and the athlete's ticked-off run both stay.
-// Parts: 'done', 'skipped', 'indoor', 'gymLog', 'suggestions', 'watch', 'planInput' (a new plan or new
+// Parts: 'done', 'skipped', 'indoor', 'gymLog', 'links', 'suggestions', 'watch', 'planInput' (a new plan or new
 // settings), or one field of the plan such as 'planInput.custom' (the built sessions).
 // ponytail: when both sides change the same part (both edit sessions at once), this phone's copy wins.
 
-const TOP = ['skipped', 'done', 'indoor', 'gymLog', 'suggestions'] as const;
+const TOP = ['skipped', 'done', 'indoor', 'gymLog', 'links', 'suggestions'] as const;
 
 /** The parts of the saved state that differ between two versions of it. */
 export function changedParts(a: SyncedState, b: SyncedState): string[] {

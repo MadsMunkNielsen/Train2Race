@@ -10,18 +10,30 @@ const hourOf = (startTime: string) => Number(startTime.slice(11, 13));
  * was planned for: an activity on a rest day stays unmatched, so it never ticks off tomorrow's
  * session. On a double day the start time decides: before noon the morning session, from noon
  * the evening one (falling back to the other if that one is taken or another sport).
+ * Sessions the athlete connected by hand (`links`: workoutId -> activity id) come first, on any day;
+ * each activity completes one session at most.
  * Returns workoutId -> activity.
  */
 export function matchActivities(
   workouts: PlannedWorkout[],
   activities: CompletedActivity[],
+  links: Record<string, string> = {},
 ): Map<string, CompletedActivity> {
   const byDate = new Map<ISODate, PlannedWorkout[]>();
   for (const w of workouts) byDate.set(w.date, [...(byDate.get(w.date) ?? []), w]);
   const result = new Map<string, CompletedActivity>();
   const sorted = [...activities].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const linked = new Set<string>();
+  for (const [wid, aid] of Object.entries(links)) {
+    const act = activities.find((a) => a.id === aid);
+    // A link to a session or activity that is gone (plan changed, activity out of the window) is ignored.
+    if (!act || linked.has(aid) || !workouts.some((w) => w.id === wid)) continue;
+    result.set(wid, act);
+    linked.add(aid);
+  }
 
   for (const act of sorted) {
+    if (linked.has(act.id)) continue;
     // Only sessions of the same sport (a ride completes a ride or a brick, a swim a swim).
     const open = (byDate.get(act.date) ?? []).filter((w) => !result.has(w.id) && sportFits(w, act.sport));
     if (!open.length) continue;

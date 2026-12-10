@@ -1,4 +1,4 @@
-# Train2Race: architecture and decisions (updated 9 Dec 2026, v0.1)
+# Train2Race: architecture and decisions (updated 10 Dec 2026, v0.1)
 
 ## Stack
 - **App:** Expo SDK 58 / React Native 0.88 / TypeScript, Expo Router, zustand persisted to AsyncStorage (key `runplan-state-v3`). This is the same stack Runna's iPhone app uses (React Native + TypeScript). It runs on iPhone via Expo Go without a Mac.
@@ -153,6 +153,11 @@
 - **Hybrid extras**: a 1RM tab in the Calculator (`oneRepMax`, and `repsAtShare` for the reps at each share of it); the folded Estimated lifts card shows the lift tapped in its list (`shownLift`, kept on the phone, not synced). Today puts Your progress after Coming up.
 - **Demo data** (`demo.ts`, `EXPO_PUBLIC_DEMO_DONE=1` in a development build): a new plan starts three weeks back with made-up synced sessions: laps, a series (pace, heart rate settling with each step's intensity, rolling ground, power on rides) and a brick as two activities. Hybrid plans also get three logged Strength sessions (`demoGym`: 16, 9 and 2 days ago, 2.5 kg heavier each week; the last one with a heavier set, a short set and a set left out).
 
+### V13: connect activities by hand, reorder and kinds in Add session (requested 10 Dec, evening)
+- **Connect session** (workout screen, beside Mark as done; not gym sessions, not future ones): lists the grey activities of the session's sport from the week around its day, newest first (`PlanView.connectable`). Picking one stores `links: workoutId → activity id` (persisted and saved with the account like `done`, its own merge part). `matchActivities` takes the links first, on any day, before matching by date; an activity counts for one session only (`setLink` drops any other link to it), and links to a session or activity that is gone are ignored. The session is then completed and shows the activity like an auto-matched one ("Your run", step results, Today's hero, week totals); the grey activity disappears. Tap "Connected" to disconnect. Sessions matched by date can't be reconnected. The watch calendar is unchanged.
+- Today lists the day's grey activities under the session too, not only on a rest day.
+- **Add session**: every main step and repeat has up/down arrows, so a step added at the end can be moved straight after the warm-up. The kind chips (Easy, Threshold, Interval …; Endurance, Sweet spot …; CSS …) always show; without the fitness for a target (no race time, FTP or swim pace) a chip sets the kind (name, colour, work or easy) and keeps the typed target or "by feel". Before, such programs had no chips and every added step stayed "Easy".
+
 ### Session layout (rebuilt from Runna screenshots)
 Built by one layout engine in `workouts.ts`: warm-up (+ optional walk) → blocks of reps → optional rest between blocks → optional end walk → cool-down.
 - **Warm-up and cool-down by weekly km**:
@@ -249,7 +254,7 @@ Server routes are `/v1/watch/{garmin|coros}/status|connect`, `DELETE /v1/watch/{
 - The course and record field layouts (the `time` field for timed sections, sport types 2 and 3, power and heart-rate targets) are **not published**. `npm run coros:schema` prints the live schemas.
 
 ## Tests
-- App: 113 tests. They cover:
+- App: 115 tests. They cover:
   - walking-rest rules and session shapes;
   - X into Y blocks with a 60 s rest;
   - drop set blocks of 2 at −5 s/km with 90 s walks;
