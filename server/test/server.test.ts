@@ -114,6 +114,25 @@ describe('laps from activity details', () => {
     expect(laps[1]).toEqual({ distanceM: 1200, durationS: 300, avgHr: 165 });
   });
 
+  it('keeps a ride\'s power: per lap and, averaged, in the series', () => {
+    const samples = Array.from({ length: 1200 }, (_, i) => ({
+      startTimeInSeconds: 1000 + i,
+      totalDistanceInMeters: i * 9,
+      timerDurationInSeconds: i,
+      powerInWatts: i < 600 ? 150 + (i % 2) * 20 : 250,
+    }));
+    const laps = lapsFromDetails({
+      userId: 'u',
+      summary: { startTimeInSeconds: 1000, durationInSeconds: 1200, activityType: 'CYCLING' },
+      samples,
+      laps: [{ startTimeInSeconds: 1000 }, { startTimeInSeconds: 1600 }],
+    })!;
+    expect(laps.map((l) => l.avgPower)).toEqual([160, 250]);
+    const series = seriesFromSamples(samples)!;
+    expect(series[1][4]).toBe(160); // the 4 seconds up to the second point: 150, 170, 150, 170
+    expect(series.at(-1)![4]).toBe(250);
+  });
+
   it('keeps a thinned GPS track and a readable device name', () => {
     // 600 samples, the first 10 indoors (no GPS); out of order to check the sort.
     const samples = Array.from({ length: 600 }, (_, i) => ({

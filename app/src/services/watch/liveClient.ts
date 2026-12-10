@@ -33,10 +33,10 @@ export class LiveWatchClient implements WatchClient {
     return `/v1/watch/${this.provider}`;
   }
 
-  /** This phone's session (made when the watch is first connected, see ensureAccount). */
+  /** This phone's session, from signing in. */
   private async token(): Promise<string> {
     const token = await getSessionToken(this.baseUrl);
-    if (!token) throw new ApiError(401, 'Connect your watch in Settings.', 'signed_out');
+    if (!token) throw new ApiError(401, 'You are signed out. Log in again.', 'signed_out');
     return token;
   }
 
@@ -110,8 +110,9 @@ export class LiveWatchClient implements WatchClient {
     await this.req<void>(`${this.root}/workouts/${encodeURIComponent(workoutId)}`, { method: 'DELETE' });
   }
 
-  async fetchActivities(since: ISODate): Promise<CompletedActivity[]> {
-    const body = await this.req<{ activities: CompletedActivity[] }>(`/v1/activities?since=${since}&tz=${-new Date().getTimezoneOffset()}`);
+  async fetchActivities(since: ISODate, client?: string): Promise<CompletedActivity[]> {
+    const who = client ? `&client=${encodeURIComponent(client)}` : '';
+    const body = await this.req<{ activities: CompletedActivity[] }>(`/v1/activities?since=${since}&tz=${-new Date().getTimezoneOffset()}${who}`);
     return body.activities;
   }
 }

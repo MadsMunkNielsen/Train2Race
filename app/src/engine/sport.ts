@@ -3,6 +3,7 @@ import type { PlannedWorkout, Sport } from './types';
 /** Which sport a planned session belongs to. Bricks and triathlon race days are multi-sport. */
 export function workoutSport(w: Pick<PlannedWorkout, 'type' | 'blocks'>): Sport | 'multi' {
   if (w.type === 'swim') return 'swim';
+  if (w.type === 'gym') return 'gym';
   if (w.type === 'bike') return 'bike';
   if (w.type === 'brick') return 'multi';
   if (w.type === 'race' && w.blocks.some((b) => b.kind === 'step' && b.sport === 'swim')) return 'multi';

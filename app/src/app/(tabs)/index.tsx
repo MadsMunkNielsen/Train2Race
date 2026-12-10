@@ -2,12 +2,13 @@ import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ProgressSection } from '@/components/Progress';
 import { SuggestionCard } from '@/components/SuggestionCard';
 import { TabHeader } from '@/components/TabHeader';
 import { GUIDE_ORDER, TRI_GUIDE_ORDER } from '@/content/guides';
-import { Button, Card, Divider, Grad, Icon, Metric, Section, TypeBadge, Txt, tick } from '@/components/ui';
+import { ActivityBadge, Button, Card, Divider, Grad, Icon, Metric, Section, TypeBadge, Txt, tick } from '@/components/ui';
 import { WatchBadge, WeekStrip, WorkoutRow, headline } from '@/components/workout';
-import { amountOf, amountText, isTriPlan } from '@/components/measure';
+import { amountOf, amountText, doneAmountOf, isTriPlan, sizeMetric, sizeText } from '@/components/measure';
 import {
   RACE_LABEL,
   addDays,
@@ -27,7 +28,7 @@ import type { PlannedWorkout, WorkoutType } from '@/engine';
 import { syncWatch, useWatchSyncState, useSyncStore } from '@/services/sync';
 import { useAppStore, usePlanView } from '@/store/appStore';
 import type { PlanView } from '@/store/appStore';
-import { C, F, HERO_GRAD, PHASE_LABEL, R, S, TYPE_ICON, TYPE_LABEL, themed } from '@/theme';
+import { C, F, HERO_GRAD, PHASE_LABEL, R, S, SPORT_NAME, TYPE_ICON, TYPE_LABEL, themed } from '@/theme';
 import { useScheme } from '@/theme/scheme';
 
 export default function TodayScreen() {
@@ -40,7 +41,9 @@ export default function TodayScreen() {
   const dismiss = useAppStore((s) => s.dismissSuggestion);
   const connected = useAppStore((s) => s.watch.connected);
   const syncing = useSyncStore((s) => s.syncing);
-  const pending = useMemo(() => allSuggestions.filter((s) => s.status === 'pending'), [allSuggestions]);
+  // Fine-tuning suggestions are the athlete's to take: a coach's phone doesn't show them.
+  const coach = useAppStore((s) => !!s.account?.username);
+  const pending = useMemo(() => (coach ? [] : allSuggestions.filter((s) => s.status === 'pending')), [allSuggestions, coach]);
 
   if (!view) return null;
   const { plan, today } = view;
@@ -113,12 +116,17 @@ export default function TodayScreen() {
               today={today}
               workoutsOn={view.workoutsOn}
               statusOf={view.statusOf}
+              extrasOn={view.extrasOn}
+              extraAmount={(a) => doneAmountOf(plan, a)}
               onPressDay={(d) => {
                 const ws = view.workoutsOn(d);
                 const w = ws.find((x) => view.statusOf(x) !== 'completed') ?? ws[0];
+                const extra = view.extrasOn(d)[0];
                 if (w) open(w);
+                else if (extra) router.push(`/run/${extra.id}`);
               }}
               onPressWorkout={open}
+              onPressActivity={(a) => router.push(`/run/${a.id}`)}
             />
           </Card>
         </Section>
@@ -135,6 +143,8 @@ export default function TodayScreen() {
             </Card>
           </Section>
         ) : null}
+
+        <ProgressSection view={view} />
 
         {plan.profile.own ? null : (
         <Section title="Workout guides">
@@ -259,6 +269,18 @@ function TodayHero({
         {today < plan.raceDate || plan.profile.own ? (
           <Button title="Add a session" icon="plus" variant="secondary" onPress={() => router.push(`/build?date=${today}`)} style={{ marginTop: S.lg }} />
         ) : null}
+        {/* Trained anyway: the activity shows here, and ticks off nothing else in the plan. */}
+        {view.extrasOn(today).map((a) => (
+          <Pressable key={a.id} onPress={() => router.push(`/run/${a.id}`)} style={styles.next} accessibilityRole="button">
+            <ActivityBadge sport={a.sport} size={40} />
+            <View style={{ flex: 1, marginLeft: S.md }}>
+              <Txt v="caption">Done today · not in your plan</Txt>
+              <Txt v="title">{a.name || SPORT_NAME[a.sport ?? 'run']}</Txt>
+            </View>
+            <Text style={styles.nextKm}>{formatKm(a.distanceM / 1000)}</Text>
+            <Icon name="chevron-right" size={22} color={C.ink3} />
+          </Pressable>
+        ))}
         {next ? (
           <Pressable onPress={() => onOpen(next)} style={styles.next}>
             <TypeBadge type={next.type} size={40} />
@@ -266,7 +288,7 @@ function TodayHero({
               <Txt v="caption">Next · {formatShortDate(next.date)}</Txt>
               <Txt v="title">{next.title}</Txt>
             </View>
-            <Text style={styles.nextKm}>{formatKm(next.distanceKm)}</Text>
+            <Text style={styles.nextKm}>{sizeText(next)}</Text>
             <Icon name="chevron-right" size={22} color={C.ink3} />
           </Pressable>
         ) : null}
@@ -323,7 +345,7 @@ function TodayHero({
             </>
           ) : (
             <>
-              <Metric light size="lg" value={String(workout.distanceKm)} unit="km" label="Distance" />
+              <Metric light size="lg" {...sizeMetric(workout)} />
               <Metric light size="lg" value={head ? head.value : 'Hard'} unit={head?.unit} label={head ? head.label : 'Effort'} />
             </>
           )}

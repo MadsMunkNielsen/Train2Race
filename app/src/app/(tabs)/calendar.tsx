@@ -3,21 +3,23 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TabHeader } from '@/components/TabHeader';
-import { amountOf, amountText, isTriPlan } from '@/components/measure';
+import { amountOf, amountText, isTriPlan, sizeMetric, sizeText } from '@/components/measure';
 import { MonthGrid, MonthHeader, monthStyles } from '@/components/Month';
-import { Button, Card, Grad, Icon, TypeBadge, Txt, tick } from '@/components/ui';
+import { ActivityBadge, Button, Card, Grad, Icon, TypeBadge, Txt, tick } from '@/components/ui';
 import { headline } from '@/components/workout';
 import {
   RACE_LABEL,
   dayOfMonth,
+  formatClock,
   formatKm,
   formatLongDate,
   formatPace,
+  isRunSession,
   startOfMonth,
 } from '@/engine';
-import type { ISODate, WorkoutType } from '@/engine';
+import type { CompletedActivity, ISODate, WorkoutType } from '@/engine';
 import { usePlanView } from '@/store/appStore';
-import { C, F, GRAD, R, S, TYPE_LABEL, themed } from '@/theme';
+import { C, EXTRA_GRAD, F, GRAD, R, S, SPORT_NAME, TYPE_LABEL, themed } from '@/theme';
 import { useScheme } from '@/theme/scheme';
 
 export default function CalendarScreen() {
@@ -33,15 +35,18 @@ export default function CalendarScreen() {
   const inPlan = (d: ISODate) => d >= plan.startDate && d <= plan.raceDate;
   const monthWorkouts = plan.workouts.filter((w) => w.date.slice(0, 7) === month.slice(0, 7));
   const monthKm = monthWorkouts.reduce((s, w) => s + amountOf(plan, w), 0);
+  // Whole km for a month's total, as on the Plan tab.
+  const monthText = isTriPlan(plan) || monthKm < 10 ? amountText(plan, monthKm) : `${Math.round(monthKm)} km`;
   const usedTypes = Array.from(new Set(plan.workouts.map((w) => w.type))) as WorkoutType[];
 
   const selectedSessions = view.workoutsOn(selected);
+  const selectedExtras = view.extrasOn(selected);
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       <TabHeader
         title="Calendar"
-        subtitle={`${monthWorkouts.length} ${isTriPlan(plan) ? 'sessions' : 'runs'} · ${amountText(plan, monthKm)} this month`}
+        subtitle={`${monthWorkouts.length} ${monthWorkouts.every(isRunSession) ? 'run' : 'session'}${monthWorkouts.length === 1 ? '' : 's'} · ${monthText} this month`}
       />
       <ScrollView contentContainerStyle={styles.content}>
 
@@ -52,6 +57,8 @@ export default function CalendarScreen() {
             renderDay={(d, inMonth) => {
               if (!inMonth) return <View style={{ height: 58 }} />;
               const sessions = view.workoutsOn(d);
+              const extras = view.extrasOn(d);
+              const marks = sessions.length + extras.length;
               const wk = sessions[0];
               const isSel = d === selected;
               const isToday = d === today;
@@ -82,15 +89,21 @@ export default function CalendarScreen() {
                             horizontal
                             style={[
                               styles.bar,
-                              sessions.length > 1 && styles.barHalf,
+                              marks > 1 && styles.barHalf,
                               { opacity: st === 'missed' || st === 'skipped' ? 0.3 : 1 },
                             ]}
                           >
-                            {st === 'completed' && sessions.length === 1 ? <Icon name="check-bold" size={9} color="#fff" /> : null}
+                            {st === 'completed' && marks === 1 ? <Icon name="check-bold" size={9} color="#fff" /> : null}
                           </Grad>
                         );
                       })
                     )}
+                    {/* Done outside the plan: grey. */}
+                    {extras.map((a) => (
+                      <Grad key={a.id} colors={EXTRA_GRAD} horizontal style={[styles.bar, marks > 1 && styles.barHalf]}>
+                        {marks === 1 ? <Icon name="check-bold" size={9} color="#fff" /> : null}
+                      </Grad>
+                    ))}
                   </View>
                 </Pressable>
               );
@@ -117,15 +130,13 @@ export default function CalendarScreen() {
                   </Pressable>
                   <View style={styles.dayStats}>
                     <View>
-                      <Text style={styles.statVal}>{act ? formatKm(act.distanceM / 1000) : formatKm(w.distanceKm)}</Text>
-                      <Txt v="caption">{act ? 'Run' : 'Distance'}</Txt>
+                      <Text style={styles.statVal}>{act ? formatKm(act.distanceM / 1000) : sizeText(w)}</Text>
+                      <Txt v="caption">{act ? SPORT_NAME[act.sport ?? 'run'] : sizeMetric(w).label}</Txt>
                     </View>
                     <View>
                       <Text style={styles.statVal}>
                         {act
-                          ? act.sport === 'bike'
-                            ? `${(act.distanceM / 1000 / (act.durationS / 3600)).toFixed(1)} km/h`
-                            : `${formatPace(act.durationS / (act.distanceM / (act.sport === 'swim' ? 100 : 1000)))} ${act.sport === 'swim' ? '/100 m' : '/km'}`
+                          ? activityPace(act)
                           : headline(w)
                             ? `${headline(w)!.value} ${headline(w)!.unit}`
                             : 'By effort'}
@@ -142,7 +153,7 @@ export default function CalendarScreen() {
                 </View>
               );
             })
-          ) : (
+          ) : selectedExtras.length ? null : (
             <View style={styles.day}>
               <View style={styles.rest}>
                 <Icon name="sofa-outline" size={24} color={C.ink3} />
@@ -152,6 +163,32 @@ export default function CalendarScreen() {
               </Txt>
             </View>
           )}
+          {selectedExtras.map((a) => (
+            <View key={a.id}>
+              <Pressable onPress={() => router.push(`/run/${a.id}`)} style={styles.day}>
+                <ActivityBadge sport={a.sport} size={52} />
+                <View style={{ flex: 1, marginLeft: S.md }}>
+                  <Txt v="caption">Not in your plan</Txt>
+                  <Txt v="h2">{a.name || SPORT_NAME[a.sport ?? 'run']}</Txt>
+                </View>
+                <Icon name="chevron-right" size={24} color={C.ink3} />
+              </Pressable>
+              <View style={styles.dayStats}>
+                <View>
+                  <Text style={styles.statVal}>{formatKm(a.distanceM / 1000)}</Text>
+                  <Txt v="caption">Distance</Txt>
+                </View>
+                <View>
+                  <Text style={styles.statVal}>{activityPace(a)}</Text>
+                  <Txt v="caption">{a.sport === 'bike' ? 'Average speed' : 'Average pace'}</Txt>
+                </View>
+                <View>
+                  <Text style={styles.statVal}>{formatClock(a.durationS)}</Text>
+                  <Txt v="caption">Time</Txt>
+                </View>
+              </View>
+            </View>
+          ))}
           {selected >= today && selectedSessions.length < 2 && (plan.profile.own || selected < plan.raceDate) ? (
             <Button
               small
@@ -171,10 +208,20 @@ export default function CalendarScreen() {
               <Txt v="small">{t === 'race' ? RACE_LABEL[plan.profile.goal] : TYPE_LABEL[t]}</Txt>
             </View>
           ))}
+          <View style={styles.legendItem}>
+            <Grad colors={EXTRA_GRAD} horizontal style={styles.legendBar} />
+            <Txt v="small">Not in your plan</Txt>
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>
   );
+}
+
+/** "5:42 /km", "1:55 /100 m" or "27.5 km/h". */
+function activityPace(a: CompletedActivity): string {
+  if (a.sport === 'bike') return `${(a.distanceM / 1000 / (a.durationS / 3600)).toFixed(1)} km/h`;
+  return `${formatPace(a.durationS / (a.distanceM / (a.sport === 'swim' ? 100 : 1000)))} ${a.sport === 'swim' ? '/100 m' : '/km'}`;
 }
 
 const styles = themed(() => StyleSheet.create({

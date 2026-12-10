@@ -132,6 +132,7 @@ const TOLERANCE: Record<Zone, number> = {
   sRace: 0,
   sDrill: 0,
   rest: 0,
+  gym: 0,
 };
 
 /** Every target pace is rounded to the nearest 5 s/km (4:53 → 4:55, 4:52 → 4:50). */
@@ -183,6 +184,7 @@ export const ZONE_LABEL: Record<Zone, string> = {
   sRace: 'Race pace',
   sDrill: 'Drills',
   rest: 'Rest',
+  gym: 'Exercise',
 };
 
 export function goalZone(goal: GoalDistance): Zone {

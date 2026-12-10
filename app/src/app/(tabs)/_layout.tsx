@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Redirect, Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CoachEmpty } from '@/components/Coach';
 import { useAppStore } from '@/store/appStore';
 import { C, F } from '@/theme';
 import { useScheme } from '@/theme/scheme';
@@ -8,8 +9,10 @@ import { useScheme } from '@/theme/scheme';
 export default function TabsLayout() {
   useScheme();
   const hasPlan = useAppStore((s) => !!s.plan);
+  const coach = useAppStore((s) => !!s.account?.username);
   const insets = useSafeAreaInsets();
-  if (!hasPlan) return <Redirect href="/onboarding" />;
+  // A coach's athletes make their own (empty) program; the coach waits for it rather than making one.
+  if (!hasPlan) return coach ? <CoachEmpty /> : <Redirect href="/onboarding" />;
 
   return (
     <Tabs

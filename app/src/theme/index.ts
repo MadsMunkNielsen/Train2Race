@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
 import type MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import type { Phase, WorkoutType, Zone } from '@/engine/types';
+import type { Phase, Sport, WorkoutType, Zone } from '@/engine/types';
 
 // Design tokens.
 // The interface is monochrome (white cards on cool grey, black type) so that
@@ -151,6 +151,7 @@ export const GRAD: Record<WorkoutType, [string, string]> = {
   swim: ['#67E8F9', '#0891B2'],
   bike: ['#F5A3F7', '#B5179E'],
   brick: ['#F5A3F7', '#22A04B'],
+  gym: ['#FFE14D', '#F5B800'],
   race: ['#3A3D45', '#000000'],
 };
 
@@ -167,6 +168,7 @@ export const HERO_GRAD: Record<WorkoutType, [string, string]> = {
   swim: ['#0E7490', '#22B8D6'],
   bike: ['#9D157F', '#D946C9'],
   brick: ['#A21C8C', '#159A44'],
+  gym: ['#D49B00', '#FFC21A'],
   race: ['#000000', '#33363E'],
 };
 
@@ -186,6 +188,7 @@ export const TYPE_LABEL: Record<WorkoutType, string> = {
   swim: 'Swim',
   bike: 'Bike',
   brick: 'Brick',
+  gym: 'Gym',
   race: 'Race',
 };
 
@@ -203,11 +206,17 @@ export const TYPE_ICON: Record<WorkoutType, IconName> = {
   swim: 'swim',
   bike: 'bike',
   brick: 'bike-fast',
+  gym: 'dumbbell',
   race: 'flag-checkered',
 };
 
+/** Activities that were not part of the plan (a run on a rest day): grey, whatever the sport. */
+export const EXTRA_GRAD: [string, string] = ['#A1A4AB', '#6B6F78'];
+export const SPORT_ICON: Record<Sport, IconName> = { run: 'run', bike: 'bike', swim: 'swim', gym: 'dumbbell' };
+export const SPORT_NAME: Record<Sport, string> = { run: 'Run', bike: 'Ride', swim: 'Swim', gym: 'Gym' };
+
 /** Order of blocks in stacked charts, bottom to top (as in the plan overview). */
-export const STACK_ORDER: WorkoutType[] = ['long', 'race', 'brick', 'bike', 'timeTrial', 'intervals', 'racePace', 'fartlek', 'tempo', 'recovery', 'easy'];
+export const STACK_ORDER: WorkoutType[] = ['long', 'race', 'brick', 'gym', 'bike', 'timeTrial', 'intervals', 'racePace', 'fartlek', 'tempo', 'recovery', 'easy'];
 
 export const ZONE_GRAD: Record<Zone, [string, string]> = {
   recovery: ['#C9F2E9', '#8EDBC9'],
@@ -230,6 +239,7 @@ export const ZONE_GRAD: Record<Zone, [string, string]> = {
   sRace: GRAD.racePace,
   sDrill: ['#E9D5FF', '#A78BFA'],
   rest: ['#ECEEF1', '#D6D9DF'],
+  gym: GRAD.gym,
   easy: GRAD.easy,
   steady: ['#9BE7C4', '#16A37F'],
   marathon: GRAD.racePace,
@@ -259,6 +269,7 @@ export const ZONE_LEVEL: Record<Zone, number> = {
   sRace: 4.2,
   sDrill: 2.0,
   rest: 0.6,
+  gym: 5,
   jog: 1,
   recovery: 1.6,
   easy: 2.4,

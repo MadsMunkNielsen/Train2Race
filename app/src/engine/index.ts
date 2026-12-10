@@ -18,3 +18,4 @@ export * from './ease';
 export * from './treadmill';
 export * from './custom';
 export * from './runStats';
+export * from './load';

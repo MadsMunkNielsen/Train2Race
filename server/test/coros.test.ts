@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { Encoder, Profile } from '@garmin/fitsdk';
+import type { FileIdMesg, RecordMesg, SessionMesg } from '@garmin/fitsdk';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
@@ -51,6 +53,27 @@ const RECORDS = `Sport Records — 2026-12-01 to 2026-12-11 (3 records)
 3. Hike — 2026-12-09
    Duration: 2:00:00 | Distance: 8.00 km
    LabelId: 481221836600803433 | SportType: 104`;
+
+/** A 2 km run as a watch writes it: a record a second, with a 60 s pause after 1 km. */
+function fitFile(): Uint8Array {
+  const e = new Encoder();
+  const t0 = Date.parse('2026-12-10T16:50:00Z');
+  e.onMesg(Profile.MesgNum.FILE_ID, { manufacturer: 'development', product: 1, timeCreated: new Date(t0), type: 'activity' } as FileIdMesg);
+  for (let i = 0; i <= 600; i++) {
+    const t = t0 + (i <= 300 ? i : i + 60) * 1000;
+    e.onMesg(Profile.MesgNum.RECORD, {
+      timestamp: new Date(t),
+      distance: (i * 2000) / 600,
+      heartRate: 130 + Math.round(i / 20),
+      enhancedAltitude: 20 + (i % 100) / 10,
+      positionLat: Math.round((55.68 + i * 1e-5) / (180 / 2 ** 31)),
+      positionLong: Math.round(12.57 / (180 / 2 ** 31)),
+    } as RecordMesg);
+  }
+  e.onMesg(Profile.MesgNum.SESSION, { timestamp: new Date(t0 + 660_000), totalAscent: 42, maxHeartRate: 161, totalCalories: 150 } as SessionMesg);
+  return e.close();
+}
+const FIT_URL = 'https://oss.coros.test/fit/481221836600803431.fit';
 
 const LAPS = {
   lapGroups: [
@@ -175,6 +198,7 @@ const fakeCoros: typeof fetch = async (input, init) => {
     token = 'coros-access-2';
     return json(200, { access_token: token, refresh_token: 'coros-refresh-2', expires_in: 3600 });
   }
+  if (url === FIT_URL) return new Response(Buffer.from(fitFile()), { status: 200 });
   if (url === REGIONAL && method === 'POST') {
     const headers = init!.headers as Record<string, string>;
     if (headers.Authorization !== `Bearer ${token}` || expireNext) {
@@ -202,6 +226,10 @@ const fakeCoros: typeof fetch = async (input, init) => {
           return sse({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: RECORDS }] } });
         case 'queryActivityLapData':
           return reply(args.labelId === '481221836600803431' ? LAPS : { lapGroups: [] });
+        case 'queryActivityFitFileDownloadUrls': {
+          const text = args.labelId === '481221836600803431' ? `FIT file for ${args.labelId}:\n${FIT_URL}` : 'No FIT file for this activity.';
+          return json(200, { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text }] } });
+        }
       }
     }
     return json(200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'unknown' } });
@@ -283,9 +311,31 @@ describe('server with a fake COROS', () => {
     expect(run.laps).toHaveLength(3);
     expect(body.activities.find((a) => a.id === 'coros-481221836600803432')).toMatchObject({ sport: 'bike', distanceM: 30000 });
     expect(toolCalls.find((c) => c.name === 'querySportRecords')!.args).toEqual({ startDate: '20261201', limit: 50 });
-    // a second sync does not fetch laps again
+    // Charts from the FIT file: distance, timer time without the pause, heart rate, elevation, route.
+    expect(run.series.length).toBeGreaterThan(100);
+    const last = run.series.at(-1);
+    expect(last.slice(0, 2)).toEqual([2000, 599]); // the 60 s pause (and the second around it) left out
+    expect(run.series[0][2]).toBe(130);
+    expect(run.series[0][3]).toBe(20);
+    expect(run.route[0]).toEqual([55.68, 12.57]);
+    expect(run).toMatchObject({ elevationGainM: 42, maxHr: 161, calories: 150 });
+    // a second sync fetches neither laps nor the FIT file again for a run that has its charts
     toolCalls.length = 0;
     await api('/v1/activities?since=2026-12-01');
     expect(toolCalls.filter((c) => c.name === 'queryActivityLapData')).toHaveLength(0);
+    expect(toolCalls.filter((c) => c.name === 'queryActivityFitFileDownloadUrls').map((c) => c.args.labelId)).toEqual(['481221836600803432']);
+  });
+
+  it('adds the charts to a run stored before they were fetched', async () => {
+    const id = 'coros-481221836600803431';
+    const me = (await (await api('/v1/me')).json()) as { user: { id: string } };
+    const bucket = `coros:${me.user.id}`;
+    const old = (await store.getActivity(bucket, id))!;
+    const { series, route, ...bare } = old;
+    await store.upsertActivity(bucket, bare, false);
+    const body = (await (await api('/v1/activities?since=2026-12-01&tz=60')).json()) as { activities: any[] };
+    const run = body.activities.find((a) => a.id === id);
+    expect(run.series).toHaveLength(series!.length);
+    expect(run.laps).toHaveLength(3);
   });
 });

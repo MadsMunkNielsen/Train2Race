@@ -1,8 +1,8 @@
 import { round5 } from '../paces';
-import { vdotOnDate } from '../planGenerator';
+import { validateProfile, vdotOnDate, withEased } from '../planGenerator';
 import { COMBO_NAMES, intervalWalk, tempoWalk } from '../workouts';
 import { equivalents, paceOf, splits, timeAt, trainingPaces } from '../calculator';
-import { parsePace, parseSwimPace, parseTimeFor } from '../format';
+import { formatGain, parsePace, parseSwimPace, parseTimeFor } from '../format';
 import { cssFrom, indoorVersion, wattsFor } from '../triSessions';
 import { growthCap, triGains, triPredictions } from '../triPlan';
 import { describe, expect, it } from 'vitest';
@@ -22,6 +22,7 @@ import {
   generatePlan,
   isAdjacent,
   matchActivities,
+  unmatchedByDate,
   paceRangeForZone,
   parseClock,
   parseKmInput,
@@ -32,18 +33,26 @@ import {
   selectRunDays,
   simulateHistory,
   simulateActivity,
+  simulateLegs,
+  demoGym,
+  isSet,
   startOfWeek,
   vdotFromPerformance,
   weekdayOf,
+  estimateBlocks,
+  formatStepDuration,
+  isRunSession,
+  blocksLoad,
+  cardioKm,
+  trainsOf,
 } from '../index';
-import type { CompletedActivity, PlanAdjustment, RepeatBlock, Suggestion, UserProfile, Weekday } from '../types';
+import type { CompletedActivity, PlanAdjustment, PlannedWorkout, RepeatBlock, Suggestion, UserProfile, Weekday } from '../types';
 import { estimateMaxHr } from '../heartRate';
-import { formatGain } from '../format';
 import { canEase, fewerReps } from '../ease';
 import { hasRun, speedKmh, sportKm, treadmillVersion } from '../treadmill';
-import { validateProfile, withEased } from '../planGenerator';
 import { hrZones, kmSplits, paceCurve } from '../runStats';
-import { copySessions, moveCustomSession, namedTargets, ownSports, ownTargets, templates } from '../custom';
+import { EXERCISES, GYM_GROUPS, brickTemplates, copySessions, liftProgress, liftedSteps, repsAtShare, moveCustomSession, namedTargets, oneRepMax, ownSports, ownTargets, sessionSubtitle, templates } from '../custom';
+import { workoutSport } from '../sport';
 
 const baseProfile: UserProfile = {
   goal: 'half',
@@ -242,6 +251,20 @@ describe('plan generator', () => {
     expect(Math.max(...longs)).toBeLessThanOrEqual(22);
   });
 
+  it('shrinks the hard sessions in the taper instead of squeezing out the easy runs', () => {
+    const p = generatePlan(
+      { ...baseProfile, goal: 'marathon', level: 'pro', runsPerWeek: 6, raceResults: [{ distance: 'half', timeSec: 85 * 60 }], currentWeeklyKm: 60, longestRunKm: 24, raceDate: '2027-04-18', doubleDays: [2] },
+      { createdAt: 'fixed' },
+    );
+    const before = p.workouts.filter((w) => w.date < p.weeks.find((k) => k.phase === 'taper')!.startDate);
+    const biggestKey = Math.max(...before.filter((w) => w.isKey).map((w) => w.distanceKm));
+    const longestEasy = Math.max(...before.filter((w) => w.type === 'easy').map((w) => w.distanceKm));
+    const taper = p.workouts.filter((w) => w.date < addDays(p.raceDate, -6) && p.weeks[w.week - 1].phase === 'taper');
+    expect(taper.length).toBeGreaterThan(0);
+    for (const w of taper.filter((x) => x.isKey)) expect(w.distanceKm).toBeLessThan(biggestKey);
+    for (const w of taper.filter((x) => x.type === 'easy')) expect(w.distanceKm).toBeGreaterThanOrEqual(longestEasy * 0.5);
+  });
+
   it('is gentler for injury-prone runners', () => {
     const risky = generatePlan({ ...baseProfile, injuryRisk: 'high' }, { createdAt: 'fixed' });
     const sum = (p: typeof plan) => p.weeks.reduce((s, w) => s + w.targetKm, 0);
@@ -276,8 +299,6 @@ describe('plan generator', () => {
           }
           const dates = p.workouts.map((w) => w.date);
           expect(new Set(dates).size).toBe(dates.length);
-          for (const w of p.workouts) {
-          }
         }
       }
     }
@@ -429,7 +450,15 @@ describe('setup choices', () => {
       expect(km).toBeCloseTo(w.distanceKm, 1);
       kinds.add(w.title.replace(/^[\d.]+\s/, ''));
     }
-    expect(kinds).toEqual(new Set(['km progressive long run', 'km block long run']));
+    expect(kinds).toEqual(new Set(['km progressive long run', 'km block long run', 'km long run']));
+    // The taper's long run is easy with a marathon-pace finish, and shorter than the longest before it.
+    const longest = Math.max(...longs.filter((w) => w.phase !== 'taper').map((w) => w.distanceKm));
+    const taper = longs.filter((w) => w.phase === 'taper');
+    expect(taper.length).toBeGreaterThan(0);
+    for (const w of taper) {
+      expect(w.title).toMatch(/km long run$/);
+      expect(w.distanceKm).toBeLessThan(longest);
+    }
   });
 });
 
@@ -493,16 +522,32 @@ describe('matching and analysis', () => {
   const plan = generatePlan(baseProfile, { createdAt: 'fixed' });
   const interval = plan.workouts.find((w) => w.type === 'intervals')!;
 
-  it('matches same day and moved runs', () => {
-    const acts: CompletedActivity[] = [
-      { id: 'a', source: 'demo', startTime: `${interval.date}T07:00:00`, date: interval.date, distanceM: 9000, durationS: 2800 },
-      // a run on the day after an easy run that was not done
-      { id: 'b', source: 'demo', startTime: '2026-12-08T07:00:00', date: '2026-12-08', distanceM: 6000, durationS: 2000 },
-    ];
-    const m = matchActivities(plan.workouts, acts);
-    expect(m.get(interval.id)?.id).toBe('a');
-    const easyMonday = plan.workouts.find((w) => w.date === '2026-12-07');
-    if (easyMonday) expect(m.get(easyMonday.id)?.id).toBe('b');
+  it('matches on the planned day only', () => {
+    const run = (id: string, date: string, time = '07:00'): CompletedActivity => ({ id, source: 'demo', startTime: `${date}T${time}:00`, date, distanceM: 9000, durationS: 2800 });
+    const rest = addDays(interval.date, -1);
+    expect(plan.workouts.some((w) => w.date === rest)).toBe(false);
+    // A run on a rest day ticks off nothing, not even the session the next day.
+    const m = matchActivities(plan.workouts, [run('rest', rest, '18:36')]);
+    expect(m.size).toBe(0);
+    expect(unmatchedByDate([run('rest', rest)], m).get(rest)?.map((a) => a.id)).toEqual(['rest']);
+    expect(matchActivities(plan.workouts, [run('a', interval.date)]).get(interval.id)?.id).toBe('a');
+  });
+
+  it('picks the morning or evening session of a double day by start time', () => {
+    const p = generatePlan({ ...baseProfile, runsPerWeek: 5, level: 'pro', doubleDays: [1, 3] }, { createdAt: 'fixed' });
+    const pm = p.workouts.find((w) => w.slot === 'pm')!;
+    const am = p.workouts.find((w) => w.date === pm.date && w.slot === 'am')!;
+    const at = (id: string, time: string): CompletedActivity => ({ id, source: 'demo', startTime: `${pm.date}T${time}:00`, date: pm.date, distanceM: 5000, durationS: 1800 });
+    // One evening run: the evening session.
+    let m = matchActivities(p.workouts, [at('e', '18:30')]);
+    expect(m.get(pm.id)?.id).toBe('e');
+    expect(m.has(am.id)).toBe(false);
+    // One morning run: the morning session.
+    m = matchActivities(p.workouts, [at('m', '06:45')]);
+    expect(m.get(am.id)?.id).toBe('m');
+    // Two evening runs: the second takes the morning session that is left.
+    m = matchActivities(p.workouts, [at('e1', '17:00'), at('e2', '19:00')]);
+    expect([m.get(pm.id)?.id, m.get(am.id)?.id]).toEqual(['e1', 'e2']);
   });
 
   it('judges each interval when laps line up with the steps', () => {
@@ -797,6 +842,37 @@ describe('Ironman plans', () => {
     expect(matchActivities([day], [ride]).get(day.id)?.id).toBe(ride.id);
   });
 
+  it('joins a brick\'s ride and run, and judges each step in its own sport', () => {
+    const brick = full.workouts.find((w) => w.type === 'brick')!;
+    const legs = simulateLegs(brick, full, { keySlowdown: 0, rand: () => 0.5 });
+    expect(legs.map((l) => l.sport)).toEqual(['bike', 'run']);
+    expect(legs[1].startTime > legs[0].startTime).toBe(true);
+    const act = matchActivities([brick], legs).get(brick.id)!;
+    expect(act.legs).toHaveLength(2);
+    expect(act.distanceM).toBe(legs[0].distanceM + legs[1].distanceM);
+    // The run's series carries on from the ride's distance; neither leg is left over as an extra.
+    expect(act.series!.at(-1)![0]).toBeCloseTo(act.distanceM, -1);
+    expect(unmatchedByDate(legs, new Map([[brick.id, act]])).size).toBe(0);
+    const a = analyzeWorkout(brick, act);
+    expect(a.lapsMatched).toBe(true);
+    const ride = a.steps.find((s) => s.sport === 'bike' && s.role === 'run')!;
+    expect(ride.actualPower).toBe(ride.power!.target);
+    expect(ride.deviation).toBe(0);
+    expect(a.steps.some((s) => (s.sport ?? 'run') === 'run' && s.target)).toBe(true);
+    // A ride well under its power is judged as too easy.
+    const weak = analyzeWorkout(brick, { ...act, laps: act.laps!.map((l) => (l.avgPower ? { ...l, avgPower: l.avgPower * 0.8 } : l)) });
+    expect(weak.steps.find((s) => s.sport === 'bike' && s.role === 'run')!.deviation).toBeGreaterThan(0.1);
+  });
+
+  it('judges swims against their pace per 100 m', () => {
+    const swim = full.workouts.find((w) => w.type === 'swim' && flattenBlocks(w.blocks).some((s) => s.swim))!;
+    const a = analyzeWorkout(swim, simulateActivity(swim, full, { keySlowdown: 0, rand: () => 0.5 }));
+    const set = a.steps.find((s) => s.target)!;
+    expect(set.sport).toBe('swim');
+    expect(Math.abs(set.actualPace / 10 - set.target!.target)).toBeLessThan(5);
+    expect(set.deviation).toBe(0);
+  });
+
   it('keeps running plans as they were', () => {
     const p = generatePlan(baseProfile, { createdAt: 'fixed' });
     expect(p.workouts.every((w) => !['swim', 'bike', 'brick'].includes(w.type))).toBe(true);
@@ -967,7 +1043,7 @@ describe('per-sport distances and sessions ticked off by hand', () => {
         { kind: 'step' as const, role: 'recover' as const, zone: 'walk' as const, label: 'Walk', duration: { kind: 'time' as const, seconds: 90 } },
       ],
     };
-    expect(sportKm(brick)).toEqual({ swim: 0, bike: 40, run: 5 });
+    expect(sportKm(brick)).toEqual({ swim: 0, bike: 40, run: 5, gym: 0 });
   });
 
   it('does not count a session ticked off by hand as missed', () => {
@@ -1024,29 +1100,26 @@ describe('race time estimates', () => {
 
 describe('bike workouts in running plans', () => {
   const withRides = (perWeek: number, ftp?: number) =>
-    generatePlan({ ...baseProfile, crossRides: { perWeek, rideSpeed: 25, weeklyKm: 80, longestKm: 60, ...(ftp && { ftp }) } }, { createdAt: 'fixed' });
+    generatePlan({ ...baseProfile, crossRides: { perWeek, rideSpeed: 25, longestKm: 60, ...(ftp && { ftp }) } }, { createdAt: 'fixed' });
   const plain = generatePlan(baseProfile, { createdAt: 'fixed' });
   const plainById = new Map(plain.workouts.map((w) => [w.id, w]));
 
-  it('swaps easy runs for rides and keeps the hard sessions and long runs', () => {
+  it('adds rides on days without a run and keeps every run', () => {
     const p = withRides(1, 220);
     const rides = p.workouts.filter((w) => w.type === 'bike');
     expect(rides.length).toBeGreaterThan(8);
-    for (const r of rides) expect(plainById.get(r.id)?.type).toBe('easy');
-    for (const w of plain.workouts.filter((x) => x.isKey || x.type === 'long')) {
-      expect(p.workouts.find((x) => x.id === w.id)?.type).toBe(w.type);
-    }
+    // Rides take free days: the running sessions are exactly those of the plan without rides.
+    for (const r of rides) expect(plainById.has(r.id)).toBe(false);
+    expect(p.workouts.filter((w) => w.type !== 'bike').map((w) => [w.id, w.type])).toEqual(plain.workouts.map((w) => [w.id, w.type]));
     for (const wk of p.weeks) expect(rides.filter((r) => r.week === wk.week).length).toBeLessThanOrEqual(1);
     // The race week (the six days before the race) stays all running.
     expect(rides.every((r) => diffDays(r.date, p.raceDate) > 6)).toBe(true);
-    // About a quarter longer than the easy run it replaces (strides, when the run had them, are not
-    // replaced), in whole km, at endurance watts (68 % of 220 W).
+    // About twice an easy run of the same week (45 min to 2 h), in whole km, at endurance watts (68 % of 220 W).
     for (const r of rides) {
-      const run = plainById.get(r.id)!;
-      if (!run.subtitle.includes('strides')) {
-        expect(r.durationMin / run.durationMin).toBeGreaterThan(1.1);
-        expect(r.durationMin / run.durationMin).toBeLessThan(1.4);
-      }
+      const easy = plain.workouts.filter((w) => w.week === r.week && w.type === 'easy' && !w.subtitle.includes('strides'));
+      for (const run of easy) expect(r.durationMin / run.durationMin).toBeGreaterThan(1.7);
+      expect(r.durationMin).toBeGreaterThanOrEqual(44);
+      expect(r.durationMin).toBeLessThanOrEqual(121);
       expect(flattenBlocks(r.blocks)[0].power?.target).toBe(150);
     }
     // Weekly km count running only.
@@ -1056,7 +1129,7 @@ describe('bike workouts in running plans', () => {
     }
   });
 
-  it('swaps up to two a week, and rides by feel without an FTP', () => {
+  it('adds up to two a week, and rides by feel without an FTP', () => {
     const p = withRides(2);
     const rides = p.workouts.filter((w) => w.type === 'bike');
     expect(Math.max(...p.weeks.map((wk) => rides.filter((r) => r.week === wk.week).length))).toBe(2);
@@ -1064,25 +1137,34 @@ describe('bike workouts in running plans', () => {
     expect(rides[0].subtitle).toMatch(/easy effort/);
   });
 
-  it('builds rides up from what a new rider does now', () => {
-    // No riding yet: rides start at 11 km (10 km + 10 %) and grow at most 10 % every two weeks.
-    const p = generatePlan({ ...baseProfile, crossRides: { perWeek: 2, rideSpeed: 25, weeklyKm: 0, longestKm: 0 } }, { createdAt: 'fixed' });
+  it('has rides with only two runs a week', () => {
+    const p = generatePlan({ ...baseProfile, runsPerWeek: 2, crossRides: { perWeek: 2, rideSpeed: 25, longestKm: 40 } }, { createdAt: 'fixed' });
     const rides = p.workouts.filter((w) => w.type === 'bike');
-    expect(rides[0].distanceKm).toBe(11);
-    for (const r of rides) {
-      expect(r.distanceKm).toBeLessThanOrEqual(growthCap(0, 10, baseProfile.startDate, r.date, 14));
-      // Two rides in a week share the weekly cap (20 km + 10 % per two weeks).
-      const sameWeek = rides.filter((x) => x.week === r.week);
-      const total = sameWeek.reduce((s, x) => s + x.distanceKm, 0);
-      expect(total).toBeLessThanOrEqual(growthCap(0, 10 * sameWeek.length, baseProfile.startDate, r.date, 14));
-    }
-    expect(Math.max(...rides.map((r) => r.distanceKm))).toBeGreaterThan(14);
+    expect(Math.max(...p.weeks.map((wk) => rides.filter((r) => r.week === wk.week).length))).toBe(2);
+    expect(Math.min(...rides.map((r) => r.durationMin))).toBeGreaterThanOrEqual(44);
+  });
+
+  it('swaps easy runs only when every available day is a run day', () => {
+    const full = { ...baseProfile, availableDays: [1, 3, 4, 6] as Weekday[] };
+    const plainFull = new Map(generatePlan(full, { createdAt: 'fixed' }).workouts.map((w) => [w.id, w]));
+    const p = generatePlan({ ...full, crossRides: { perWeek: 1, rideSpeed: 25, longestKm: 60 } }, { createdAt: 'fixed' });
+    const rides = p.workouts.filter((w) => w.type === 'bike');
+    expect(rides.length).toBeGreaterThan(8);
+    for (const r of rides) expect(plainFull.get(r.id)?.type).toBe('easy');
+  });
+
+  it('builds rides up from the longest recent ride', () => {
+    // No riding yet: rides start at up to 33 km (30 km + 10 %) and grow at most 10 % every two weeks.
+    const p = generatePlan({ ...baseProfile, crossRides: { perWeek: 2, rideSpeed: 25, longestKm: 0 } }, { createdAt: 'fixed' });
+    const rides = p.workouts.filter((w) => w.type === 'bike');
+    for (const r of rides) expect(r.distanceKm).toBeLessThanOrEqual(growthCap(0, 30, baseProfile.startDate, r.date, 14));
+    expect(Math.min(...rides.map((r) => r.distanceKm))).toBeGreaterThanOrEqual(19); // 45 min at 25 km/h
   });
 
   it('checks the ride settings', () => {
-    const ok = { perWeek: 1, rideSpeed: 25, weeklyKm: 0, longestKm: 0 };
+    const ok = { perWeek: 1, rideSpeed: 25, longestKm: 0 };
     expect(validateProfile({ ...baseProfile, crossRides: ok })).toEqual([]);
-    expect(validateProfile({ ...baseProfile, crossRides: { perWeek: 3, rideSpeed: 5, ftp: 20, weeklyKm: NaN, longestKm: 0 } })).toHaveLength(4);
+    expect(validateProfile({ ...baseProfile, crossRides: { perWeek: 3, rideSpeed: 5, ftp: 20, longestKm: NaN } })).toHaveLength(4);
   });
 });
 
@@ -1103,6 +1185,21 @@ describe('own programs', () => {
     const feel = templates('run', ownTargets(own([])));
     expect(flattenBlocks(feel.find((x) => x.key === 'tempo')!.main)[0].pace).toBeUndefined();
     expect(ownSports(own())).toEqual(['run', 'bike']);
+  });
+
+  it('builds bricks: a ride straight into a run, each step in its own sport', () => {
+    const t = ownTargets(own(undefined, 250));
+    const brick = brickTemplates(t).find((x) => x.key === 'brick')!;
+    const blocks = [brick.warmup!, ...brick.main];
+    expect(sessionSubtitle(blocks, 50)).toMatch(/km ride \+ 5 km run$/);
+    const steps = flattenBlocks(blocks);
+    expect(steps.at(-1)!.sport).toBe('run');
+    expect(steps.at(-1)!.pace).toBeDefined(); // the athlete's own paces
+    expect(steps[1].power).toBeDefined(); // and watts from the FTP
+    const p = generatePlan(own(undefined, 250), { createdAt: 'fixed', custom: [{ id: 'k', date: '2026-12-12', type: brick.type, title: brick.title, blocks }] });
+    const w = p.workouts.find((x) => x.id.includes('k'))!;
+    expect(workoutSport(w)).toBe('multi');
+    expect(brickTemplates(t).find((x) => x.key === 'brickRepeats')!.main[0]).toMatchObject({ kind: 'repeat', count: 3 });
   });
 
   it('makes a plan from the built sessions', () => {
@@ -1152,7 +1249,143 @@ describe('extra sessions on a generated plan', () => {
     // Rebuilds (easing a session) keep the extra.
     expect(withEased(p, run.id, true).workouts.some((w) => w.id === 'x1')).toBe(true);
     // Rides can be added to a running plan with rides; Ironman plans offer every sport.
-    expect(ownSports({ ...baseProfile, crossRides: { perWeek: 1, rideSpeed: 25, weeklyKm: 0, longestKm: 0 } })).toEqual(['run', 'bike']);
+    expect(ownSports({ ...baseProfile, crossRides: { perWeek: 1, rideSpeed: 25, longestKm: 0 } })).toEqual(['run', 'bike']);
+  });
+});
+
+describe('hybrid programs', () => {
+  const hybrid: UserProfile = { ...baseProfile, program: 'hybrid' };
+  const gym = templates('gym', ownTargets(hybrid));
+
+  it("plans the runs and takes the athlete's own gym sessions", () => {
+    expect(ownSports(hybrid)).toEqual(['run', 'gym']);
+    expect(ownSports({ ...hybrid, own: { bike: true } })).toEqual(['run', 'bike', 'gym']);
+    expect(validateProfile(hybrid)).toEqual([]);
+    const plain = generatePlan(baseProfile, { createdAt: 'fixed' });
+    const run = plain.workouts.find((w) => w.type === 'easy')!;
+    const strength = gym.find((t) => t.key === 'strength')!;
+    const session = { id: 'g1', date: run.date, type: strength.type, title: strength.title, blocks: [strength.warmup!, ...strength.main, strength.cooldown!] };
+    const p = generatePlan(hybrid, { createdAt: 'fixed', custom: [session] });
+    // The running part is exactly a running program's plan.
+    expect(p.workouts.filter((w) => w.id !== 'g1').map((w) => [w.id, w.title])).toEqual(plain.workouts.map((w) => [w.id, w.title]));
+    const g = p.workouts.find((w) => w.id === 'g1')!;
+    expect(g.slot).toBe('pm');
+    expect(g.subtitle).toBe('Back squat, Bench press, Romanian deadlift');
+    expect(g.distanceKm).toBe(0); // adds time, never running km
+    expect(g.durationMin).toBeGreaterThan(25);
+    expect(isRunSession(g)).toBe(false);
+    expect(canEase(g, '2026-12-01')).toBe(false);
+    // An evening run ticks off the run, never the evening gym session.
+    const act: CompletedActivity = { id: 'a', source: 'demo', startTime: `${run.date}T18:30:00`, date: run.date, distanceM: 8000, durationS: 2700 };
+    const m = matchActivities(p.workouts, [act]);
+    expect(m.get(run.id)?.id).toBe('a');
+    expect(m.has('g1')).toBe(false);
+  });
+
+  it('makes room for the cardio load of gym sessions in the easy runs after them', () => {
+    const plain = generatePlan(hybrid, { createdAt: 'fixed' });
+    const run = plain.workouts.filter((w) => w.type === 'easy')[2];
+    const hyrox = gym.find((t) => t.key === 'hyrox')!;
+    const day = addDays(run.date, -2);
+    const session = (id: string) => ({ id, date: day, type: hyrox.type, title: hyrox.title, blocks: [hyrox.warmup!, ...hyrox.main] });
+    const p = generatePlan(hybrid, { createdAt: 'fixed', custom: [session('g1')] });
+    const after = p.workouts.find((w) => w.id === run.id)!;
+    expect(after.distanceKm).toBeLessThan(run.distanceKm);
+    expect(after.distanceKm).toBeGreaterThanOrEqual(Math.max(3, run.distanceKm / 2) - 0.5); // never below half, or 3 km
+    expect(after.note).toContain('Hyrox simulation');
+    // The long run, the hard sessions and every run up to the session keep their km.
+    for (const w of p.workouts) {
+      const o = plain.workouts.find((x) => x.id === w.id);
+      if (o && (w.type !== 'easy' || w.date <= day)) expect(w.distanceKm, w.id).toBe(o.distanceKm);
+    }
+    // Added after the run's day (the id says when): what is done stays as it was.
+    const late = `c-${Date.parse(`${addDays(run.date, 1)}T12:00:00`).toString(36)}-0`;
+    expect(generatePlan(hybrid, { createdAt: 'fixed', custom: [session(late)] }).workouts.find((w) => w.id === run.id)!.distanceKm).toBe(run.distanceKm);
+  });
+
+  it('scores training load like TSS and says what a session trains', () => {
+    const p = generatePlan(baseProfile, { createdAt: 'fixed' });
+    const easy = p.workouts.find((w) => w.type === 'easy')!;
+    const tempo = p.workouts.find((w) => w.type === 'tempo')!;
+    const v = vdotOnDate(p, easy.date);
+    const perHour = (w: PlannedWorkout) => blocksLoad(w.blocks, v).load / (w.durationMin / 60);
+    expect(perHour(easy)).toBeGreaterThan(40);
+    expect(perHour(easy)).toBeLessThan(60);
+    expect(perHour(tempo)).toBeGreaterThan(perHour(easy));
+    expect(trainsOf(tempo, v)?.label).toBe('Lactate threshold');
+    const blocksOf = (key: string) => {
+      const t = gym.find((x) => x.key === key)!;
+      return [...(t.warmup ? [t.warmup] : []), ...t.main, ...(t.cooldown ? [t.cooldown] : [])];
+    };
+    expect(cardioKm(blocksOf('hyrox'), 45)).toBeGreaterThan(10);
+    expect(cardioKm(blocksOf('push'), 45)).toBeLessThan(1.5);
+    expect(trainsOf({ type: 'gym', blocks: blocksOf('cindy') }, 45)?.label).toBe('Conditioning');
+    expect(trainsOf({ type: 'gym', blocks: blocksOf('fiveByFive') }, 45)?.label).toBe('Strength');
+  });
+
+  it('estimates gym sessions from reps, time and stations', () => {
+    const hyrox = gym.find((t) => t.key === 'hyrox')!;
+    const steps = flattenBlocks(hyrox.main);
+    expect(steps).toHaveLength(16); // 8 × (1 km run + station)
+    expect(steps.at(-1)!.duration).toEqual({ kind: 'reps', reps: 100 });
+    const e = estimateBlocks([hyrox.warmup!, ...hyrox.main], 45);
+    expect(e.km).toBe(0);
+    expect(e.sec / 60).toBeGreaterThan(60);
+    expect(e.sec / 60).toBeLessThan(100);
+    expect(formatStepDuration({ kind: 'reps', reps: 1 })).toBe('1 rep');
+  });
+
+  it('has templates in every group, built only from library exercises', () => {
+    const names = new Set(EXERCISES.map((x) => x.name));
+    for (const g of GYM_GROUPS) expect(gym.filter((t) => t.group === g.value).length).toBeGreaterThanOrEqual(8);
+    expect(new Set(gym.map((t) => t.key)).size).toBe(gym.length);
+    for (const t of gym) for (const st of flattenBlocks(t.main)) if (st.zone === 'gym') expect(names, `${t.title}: ${st.label}`).toContain(st.label);
+    // Heavy stations keep their slower time estimate wherever they come from.
+    expect(flattenBlocks(gym.find((t) => t.key === 'sleds')!.main)[0].estPace).toBe(3000);
+  });
+
+  it('tracks estimated one-rep maxes from loaded sets, first and latest session', () => {
+    expect(oneRepMax(100, 1)).toBe(100);
+    expect(oneRepMax(100, 5)).toBeCloseTo(116.67, 1);
+    expect(oneRepMax(50, 5)).toBeCloseTo(58.33, 2); // as calculator.net's Epley
+    expect([1, 0.95, 0.8, 0.75, 0.5].map(repsAtShare)).toEqual([1, 2, 8, 10, 30]);
+    const squat = (kg: number, n: number) => ({ kind: 'step' as const, sport: 'gym' as const, role: 'work' as const, zone: 'gym' as const, label: 'Back squat', duration: { kind: 'reps' as const, reps: n }, weightKg: kg });
+    const p = liftProgress([
+      { date: '2026-12-15', blocks: [{ kind: 'repeat', count: 3, steps: [squat(105, 5)] }] },
+      { date: '2026-12-01', blocks: [squat(100, 5), squat(90, 8), { ...squat(60, 20), label: 'back squat ' }] },
+      { date: '2026-12-08', blocks: [{ ...squat(80, 5), label: 'Bench press' }] },
+    ]);
+    expect(p.map((l) => l.name)).toEqual(['Back squat', 'Bench press']);
+    // 20-rep sets say nothing about a max; the best set of each day counts.
+    expect(p[0].first).toBeCloseTo(116.67, 1);
+    expect(p[0].latest).toBeCloseTo(122.5, 1);
+    expect(p[0].sessions).toBe(2);
+    expect(p[1].first).toBe(p[1].latest);
+  });
+});
+
+describe('gym sessions as lifted', () => {
+  it('logs sets against the plan, and tracks lifts from what was lifted', () => {
+    const bench = { kind: 'step' as const, sport: 'gym' as const, role: 'work' as const, zone: 'gym' as const, label: 'Bench press', duration: { kind: 'reps' as const, reps: 8 }, weightKg: 70 };
+    const rest = { kind: 'step' as const, sport: 'gym' as const, role: 'recover' as const, zone: 'rest' as const, label: 'Rest', duration: { kind: 'time' as const, seconds: 90 } };
+    const blocks = [{ kind: 'repeat' as const, count: 3, steps: [bench, rest] }];
+    // Sets are the 1st, 3rd and 5th steps; the third set wasn't done.
+    const done = liftedSteps(blocks, { 0: { amount: 8, kg: 72.5 }, 2: { amount: 6, kg: 72.5 }, 1: { amount: 99 } });
+    expect(done.map((s) => [s.duration, s.weightKg])).toEqual([
+      [{ kind: 'reps', reps: 8 }, 72.5],
+      [{ kind: 'reps', reps: 6 }, 72.5],
+    ]);
+    expect(liftProgress([{ date: '2026-12-01', blocks: done }])[0].latest).toBeCloseTo(oneRepMax(72.5, 8), 5);
+  });
+
+  it('makes demo Strength sessions that climb, the last one not quite as planned', () => {
+    const { custom, log } = demoGym({ ...baseProfile, program: 'hybrid' }, '2026-12-10');
+    expect(custom.map((c) => c.date)).toEqual(['2026-11-24', '2026-12-01', '2026-12-08']);
+    const lifts = liftProgress(custom.map((c) => ({ date: c.date, blocks: liftedSteps(c.blocks, log[c.id]) })));
+    expect(lifts.find((l) => l.name === 'Back squat')!.points.map((p) => Math.round(p.kg))).toEqual([93, 96, 102]); // the last one with a heavier first set
+    const sets = (c: (typeof custom)[number]) => flattenBlocks(c.blocks).filter(isSet).length;
+    expect(Object.keys(log[custom[0].id])).toHaveLength(sets(custom[0]));
+    expect(Object.keys(log[custom[2].id])).toHaveLength(sets(custom[2]) - 1);
   });
 });
 
@@ -1166,6 +1399,11 @@ describe('run details', () => {
 
   it('splits per km, with the part left over', () => {
     expect(kmSplits(series).map((s) => [s.label, Math.round(s.pace)])).toEqual([['1', 300], ['2', 240], ['0.50', 360]]);
+  });
+
+  it('splits rides per 5 km and swims per 100 m', () => {
+    expect(kmSplits(series, 100).slice(0, 2).map((s) => [s.label, Math.round(s.pace)])).toEqual([['100', 300], ['200', 300]]);
+    expect(kmSplits(series, 5000)).toEqual([{ label: '2.50', pace: 720 / 2.5 }]); // shorter than a split: only the part left over
   });
 
   it('draws pace over the last 200 m', () => {

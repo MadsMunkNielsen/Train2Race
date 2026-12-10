@@ -10,6 +10,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useLayoutEffect } from 'react';
 import { AppState, useColorScheme, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { refreshCoach, refreshFromAccount, startSavingToAccount } from '@/services/account';
 import { finishWebConnect, syncWatch } from '@/services/sync';
 import { useAppStore, useHydrated } from '@/store/appStore';
 import { C, currentScheme, F, setPalette } from '@/theme';
@@ -35,20 +36,30 @@ export default function RootLayout() {
     BarlowCondensed_700Bold,
   });
 
-  // Sync with the watch on launch and whenever the app comes to the foreground.
+  // EXPO_PUBLIC_SKIP_LOGIN=1 npx expo start: look around without an account (development only;
+  // nothing is saved to an account, and the watch can't connect).
+  const signedIn = useAppStore((s) => !!s.account) || (__DEV__ && process.env.EXPO_PUBLIC_SKIP_LOGIN === '1');
+
+  // Save plan changes to the account as they happen.
+  useEffect(() => (hydrated ? startSavingToAccount() : undefined), [hydrated]);
+
+  // On launch and whenever the app comes to the foreground: pick up the plan if another phone (or
+  // the coach) changed it, then sync with the watch. A coach's phone picks up their athletes instead.
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !signedIn) return;
     finishWebConnect().catch(() => undefined);
-    const run = () => {
+    const run = async () => {
+      if (useAppStore.getState().account?.username) return refreshCoach();
+      await refreshFromAccount();
       const g = useAppStore.getState().watch;
-      if (g.connected && g.autoSync) syncWatch().catch(() => undefined);
+      if (g.connected && g.autoSync) await syncWatch();
     };
-    run();
+    run().catch(() => undefined);
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') run();
+      if (s === 'active') run().catch(() => undefined);
     });
     return () => sub.remove();
-  }, [hydrated]);
+  }, [hydrated, signedIn]);
 
   if (!hydrated || !fontsLoaded) return <View style={{ flex: 1, backgroundColor: C.page }} />;
 
@@ -66,13 +77,20 @@ export default function RootLayout() {
           contentStyle: { backgroundColor: C.page },
         }}
       >
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="onboarding" options={{ headerShown: false, gestureEnabled: false }} />
-        <Stack.Screen name="workout/[id]" options={{ headerShown: false }} />
-        <Stack.Screen name="guide/[type]" options={{ headerShown: false }} />
-        <Stack.Screen name="build" options={{ headerShown: false }} />
-        <Stack.Screen name="run/[id]" options={{ headerShown: false }} />
-        <Stack.Screen name="settings" options={{ presentation: 'modal', title: 'Settings' }} />
+        {/* Signing in comes first; the phone then stays signed in (session token in the keychain). */}
+        <Stack.Protected guard={signedIn} redirectTo="login">
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="onboarding" options={{ headerShown: false, gestureEnabled: false }} />
+          <Stack.Screen name="workout/[id]" options={{ headerShown: false }} />
+          <Stack.Screen name="guide/[type]" options={{ headerShown: false }} />
+          <Stack.Screen name="build" options={{ headerShown: false }} />
+          <Stack.Screen name="run/[id]" options={{ headerShown: false }} />
+          <Stack.Screen name="lift/[id]" options={{ headerShown: false }} />
+          <Stack.Screen name="settings" options={{ presentation: 'modal', title: 'Settings' }} />
+        </Stack.Protected>
+        <Stack.Protected guard={!signedIn}>
+          <Stack.Screen name="login" options={{ headerShown: false, gestureEnabled: false }} />
+        </Stack.Protected>
       </Stack>
       </ThemeProvider>
     </GestureHandlerRootView>

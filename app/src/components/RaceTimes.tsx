@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { diffDays, formatClock, formatGain, racePredictions, triGains, triPredictions, vdotOnDate } from '@/engine';
+import { diffDays, formatClock, formatGain, liftProgress, racePredictions, triGains, triPredictions, vdotOnDate } from '@/engine';
 import type { GoalDistance } from '@/engine';
 import type { PlanView } from '@/store/appStore';
+import { useAppStore } from '@/store/appStore';
 import { C, F, S, themed } from '@/theme';
 import { Card, Icon, Txt, tick } from './ui';
 import type { IconName } from './ui';
@@ -128,6 +129,121 @@ export function RaceTimes({ view }: { view: PlanView }) {
   );
 }
 
+const kg = (v: number) => `${Math.round(v)} kg`;
+const kgGain = (d: number) => (Math.round(d) === 0 ? 'Same' : `${d > 0 ? '+' : '−'}${Math.abs(Math.round(d))} kg`);
+
+/**
+ * Hybrid plans: estimated one-rep max per lift, from the gym sessions marked as done. Laid out like
+ * the race times, but it tracks progress (first session → latest), it does not predict.
+ */
+export function EstimatedLifts({ view }: { view: PlanView }) {
+  const [open, setOpen] = useState(false);
+  const [info, setInfo] = useState(false);
+  const lifts = liftProgress(view.liftSessions);
+  // Folded in, the card shows the lift picked from the list (the most-trained one until then).
+  const shownLift = useAppStore((s) => s.shownLift);
+  const setShownLift = useAppStore((s) => s.setShownLift);
+  const top = lifts.find((l) => l.name.toLowerCase() === shownLift) ?? lifts[0];
+  const toggle = () => {
+    tick();
+    setOpen(!open);
+  };
+
+  return (
+    <Card style={{ marginTop: view.plan.profile.own ? S.xl : S.lg }}>
+      <View style={styles.head}>
+        <Pressable onPress={toggle} style={{ flexShrink: 1 }} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+          <Txt v="title">Estimated lifts</Txt>
+        </Pressable>
+        <Pressable onPress={() => setInfo(!info)} hitSlop={10} accessibilityRole="button" accessibilityLabel="About these estimates">
+          <Icon name="information-outline" size={19} color={C.ink2} />
+        </Pressable>
+        <View style={{ flex: 1 }} />
+        {lifts.length > 1 ? (
+          <Pressable onPress={toggle} hitSlop={10} accessibilityRole="button" accessibilityLabel={open ? 'Fold in' : 'Show every lift'}>
+            <Icon name={open ? 'chevron-up' : 'chevron-down'} size={26} color={C.ink} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {info ? (
+        <Txt v="small" style={{ marginTop: S.sm }}>
+          Your estimated one-rep max for each lift: weight × (1 + reps ÷ 30), from the best set of each gym session you marked as done (sets of 12 reps or fewer, with a weight). It shows how far you have come since your first session, not what you will lift.
+        </Txt>
+      ) : null}
+
+      {!top ? (
+        <Txt v="small" style={{ marginTop: S.md }}>
+          Add a weight to the exercises in your gym sessions and mark them as done. Your lifts show up here.
+        </Txt>
+      ) : (
+        <Pressable onPress={toggle} style={styles.goal} accessibilityRole="button" accessibilityLabel={`${top.name}: ${kg(top.latest)}`}>
+          <Badge icon="dumbbell" label={top.name} />
+          <View style={{ flexShrink: 1 }}>
+            <Text style={styles.goalTime}>{kg(top.latest)}</Text>
+            <Text style={styles.colLabel}>{top.name}</Text>
+          </View>
+        </Pressable>
+      )}
+
+      {open && lifts.length > 1 ? (
+        <>
+          <View style={[styles.rule, { marginTop: S.lg }]} />
+          <View style={styles.colHead}>
+            <View style={styles.badgeSpace} />
+            <Text style={[styles.colLabel, { flex: 1 }]}>First</Text>
+            <Text style={[styles.colLabel, { textAlign: 'right' }]}>Now</Text>
+          </View>
+          <View style={styles.rule} />
+          {lifts.map((l) => {
+            const gain = l.latest - l.first;
+            const shown = l === top;
+            return (
+              <Pressable
+                key={l.name}
+                onPress={() => {
+                  tick();
+                  setShownLift(l.name);
+                  setOpen(false);
+                }}
+                style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: shown }}
+                accessibilityLabel={`${l.name}: ${kg(l.first)} first, ${kg(l.latest)} now. Show this lift when folded in`}
+              >
+                <Badge icon="dumbbell" label={l.name} />
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <Text style={[styles.liftName, shown && { color: C.ink, fontFamily: F.bold }]} numberOfLines={1}>
+                      {l.name}
+                    </Text>
+                    {shown ? <Icon name="check-circle" size={14} color={C.success} /> : null}
+                  </View>
+                  <Text style={[styles.now, { flex: 0 }]}>{kg(l.first)}</Text>
+                </View>
+                <View style={styles.track}>
+                  <View style={styles.dot} />
+                  <View style={styles.dot} />
+                  <Icon name="arrow-right" size={16} color={C.ink3} />
+                  <View style={styles.dot} />
+                  <View style={styles.dot} />
+                </View>
+                <View style={styles.then}>
+                  <Text style={styles.thenTime}>{kg(l.latest)}</Text>
+                  <Text style={[styles.gain, Math.round(gain) <= 0 && { color: C.ink3 }]}>{kgGain(gain)}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
+          <Txt v="small" style={{ marginTop: S.sm }}>
+            Tap a lift to show it here when the list is folded in.
+          </Txt>
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
 const styles = themed(() =>
   StyleSheet.create({
     head: { flexDirection: 'row', alignItems: 'center', gap: S.sm },
@@ -146,5 +262,6 @@ const styles = themed(() =>
     then: { flex: 1, alignItems: 'flex-end' },
     thenTime: { fontFamily: F.display, fontSize: 22, color: C.ink },
     gain: { fontFamily: F.semibold, fontSize: 14, color: C.success, marginTop: 1 },
+    liftName: { fontFamily: F.medium, fontSize: 13, color: C.ink2 },
   }),
 );

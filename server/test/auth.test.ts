@@ -9,7 +9,7 @@ import { loadConfig } from '../src/config.js';
 import type { Store } from '../src/store.js';
 import { openTestStore } from './db.js';
 
-const clock = Date.parse('2026-12-11T09:00:00Z');
+let clock = Date.parse('2026-12-11T09:00:00Z');
 const sec = Math.floor(clock / 1000);
 const BUNDLE = 'com.example.runplan';
 const KEYS_URL = 'https://appleid.apple.com/auth/keys';
@@ -246,12 +246,156 @@ describe('Sign in with Apple', () => {
     expect((await post('/v1/auth/dev', {})).status).toBe(404);
   });
 
-  it('gives each phone or browser an anonymous device account that can use the watch routes', async () => {
-    const a = (await (await post('/v1/auth/device', {})).json()) as any;
-    const b = (await (await post('/v1/auth/device', {})).json()) as any;
-    expect(a.user.id).not.toBe(b.user.id);
-    expect(a.user.appleLinked).toBe(false);
-    expect(((await (await get('/v1/watch/garmin/status', a.token)).json()) as any).connected).toBe(false);
-    expect(((await (await get('/v1/me', a.token)).json()) as any).user.id).toBe(a.user.id);
+  it('signs up and logs in with email and password, each person in their own account', async () => {
+    const a = await post('/v1/auth/signup', { email: ' Runner@Example.com ', password: 'long enough' });
+    expect(a.status).toBe(200);
+    const ab = (await a.json()) as any;
+    expect(ab.user.email).toBe('runner@example.com');
+    expect(((await (await get('/v1/me', ab.token)).json()) as any).user.id).toBe(ab.user.id);
+    // Same email again, any case: refused.
+    expect((await post('/v1/auth/signup', { email: 'RUNNER@example.com', password: 'another one' })).status).toBe(409);
+    // Weak input.
+    expect((await post('/v1/auth/signup', { email: 'not-an-email', password: 'long enough' })).status).toBe(400);
+    expect((await post('/v1/auth/signup', { email: 'b@example.com', password: 'short' })).status).toBe(400);
+    // A second person gets a second account.
+    const b = (await (await post('/v1/auth/signup', { email: 'b@example.com', password: 'password b' })).json()) as any;
+    expect(b.user.id).not.toBe(ab.user.id);
+    // Logging in finds the account; a wrong password does not.
+    const login = (await (await post('/v1/auth/login', { email: 'runner@example.com', password: 'long enough' })).json()) as any;
+    expect(login.user.id).toBe(ab.user.id);
+    expect((await post('/v1/auth/login', { email: 'runner@example.com', password: 'wrong password' })).status).toBe(401);
+    expect((await post('/v1/auth/login', { email: 'nobody@example.com', password: 'long enough' })).status).toBe(401);
+    // Only the hash is stored.
+    const { rows } = await store.sql.query('SELECT password_hash FROM users WHERE id = $1', [ab.user.id]);
+    expect(rows[0].password_hash).toMatch(/^scrypt\$16384\$/);
+    expect(rows[0].password_hash).not.toContain('long enough');
+  });
+
+  it('locks an email for 15 minutes after 10 wrong passwords', async () => {
+    await post('/v1/auth/signup', { email: 'locked@example.com', password: 'right password' });
+    for (let i = 0; i < 10; i++) expect((await post('/v1/auth/login', { email: 'locked@example.com', password: `wrong ${i}` })).status).toBe(401);
+    expect((await post('/v1/auth/login', { email: 'locked@example.com', password: 'right password' })).status).toBe(429);
+    clock += 15 * 60_000 + 1;
+    expect((await post('/v1/auth/login', { email: 'locked@example.com', password: 'right password' })).status).toBe(200);
+  });
+
+  it('changes the password (signing out other phones) and the email, with the current password', async () => {
+    const phone1 = (await (await post('/v1/auth/signup', { email: 'change@example.com', password: 'old password' })).json()) as any;
+    const phone2 = (await (await post('/v1/auth/login', { email: 'change@example.com', password: 'old password' })).json()) as any;
+    expect((await post('/v1/account/password', { password: 'wrong one', newPassword: 'new password' }, phone1.token)).status).toBe(403);
+    expect((await post('/v1/account/password', { password: 'old password', newPassword: 'short' }, phone1.token)).status).toBe(400);
+    expect((await post('/v1/account/password', { password: 'old password', newPassword: 'new password' }, phone1.token)).status).toBe(204);
+    expect((await get('/v1/me', phone1.token)).status).toBe(200);
+    expect((await get('/v1/me', phone2.token)).status).toBe(401);
+    expect((await post('/v1/auth/login', { email: 'change@example.com', password: 'old password' })).status).toBe(401);
+    expect((await post('/v1/auth/login', { email: 'change@example.com', password: 'new password' })).status).toBe(200);
+
+    await post('/v1/auth/signup', { email: 'taken@example.com', password: 'long enough' });
+    expect((await post('/v1/account/email', { email: 'Taken@example.com', password: 'new password' }, phone1.token)).status).toBe(409);
+    expect((await post('/v1/account/email', { email: 'moved@example.com', password: 'old password' }, phone1.token)).status).toBe(403);
+    const moved = await post('/v1/account/email', { email: ' Moved@Example.com', password: 'new password' }, phone1.token);
+    expect(((await moved.json()) as any).user.email).toBe('moved@example.com');
+    expect((await post('/v1/auth/login', { email: 'moved@example.com', password: 'new password' })).status).toBe(200);
+    expect((await post('/v1/auth/login', { email: 'change@example.com', password: 'new password' })).status).toBe(401);
+  });
+
+  it('turns a device account into the new account on sign-up, keeping its watch', async () => {
+    const legacy = await store.createUser();
+    await store.importSessionHash(legacy.id, createHash('sha256').update('device-signup').digest('hex'));
+    await store.putCorosLink({ appUserId: legacy.id, accessToken: 'c', refreshToken: 'cr', accessTokenExpiresAt: clock + 3600_000, connectedAt: '2026-11-02T00:00:00.000Z' });
+    const body = (await (await post('/v1/auth/signup', { email: 'device@example.com', password: 'long enough' }, 'device-signup')).json()) as any;
+    expect(body.user.id).toBe(legacy.id);
+    expect(((await (await get('/v1/watch/coros/status', body.token)).json()) as any).connected).toBe(true);
+  });
+
+  it('moves a device account\'s watch into the account it logs in to', async () => {
+    const owner = (await (await post('/v1/auth/signup', { email: 'mover@example.com', password: 'long enough' })).json()) as any;
+    const legacy = await store.createUser();
+    await store.importSessionHash(legacy.id, createHash('sha256').update('device-login').digest('hex'));
+    await store.putCorosLink({ appUserId: legacy.id, accessToken: 'c', refreshToken: 'cr', accessTokenExpiresAt: clock + 3600_000, connectedAt: '2026-11-02T00:00:00.000Z' });
+    const body = (await (await post('/v1/auth/login', { email: 'mover@example.com', password: 'long enough' }, 'device-login')).json()) as any;
+    expect(body.user.id).toBe(owner.user.id);
+    expect(await store.getCorosLink(owner.user.id)).toBeDefined();
+    expect(await store.getUser(legacy.id)).toBeUndefined();
+  });
+
+  it('saves the plan per account', async () => {
+    const a = (await (await post('/v1/auth/signup', { email: 'state-a@example.com', password: 'long enough' })).json()) as any;
+    const b = (await (await post('/v1/auth/signup', { email: 'state-b@example.com', password: 'long enough' })).json()) as any;
+    expect(((await (await get('/v1/state', a.token)).json()) as any).data).toBeNull();
+    const put = (token: string, data: unknown) =>
+      fetch(base + '/v1/state', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ data }) });
+    expect((await put(a.token, { planInput: { goal: 'half' }, done: { 'w-2026-12-10': true } })).status).toBe(200);
+    expect((await put(a.token, [1, 2])).status).toBe(400);
+    expect(((await (await get('/v1/state', a.token)).json()) as any).data).toEqual({ planInput: { goal: 'half' }, done: { 'w-2026-12-10': true } });
+    expect(((await (await get('/v1/state', b.token)).json()) as any).data).toBeNull();
+    expect((await fetch(base + '/v1/state')).status).toBe(401);
+  });
+
+  it('saves only when nobody else saved since (base), so two writers never overwrite each other unseen', async () => {
+    const a = (await (await post('/v1/auth/signup', { email: 'base@example.com', password: 'long enough' })).json()) as any;
+    const put = (body: unknown) =>
+      fetch(base + '/v1/state', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${a.token}` }, body: JSON.stringify(body) });
+    const first = (await (await put({ data: { done: { x: true } }, base: null })).json()) as any;
+    // A second phone that never loaded (base null) is told what is there now.
+    const stale = await put({ data: { done: {} }, base: null });
+    expect(stale.status).toBe(409);
+    expect(((await stale.json()) as any).current).toEqual({ data: { done: { x: true } }, updatedAt: first.updatedAt });
+    // Saves straight after each other still get distinct times.
+    const second = (await (await put({ data: { done: { y: true } }, base: first.updatedAt })).json()) as any;
+    const third = (await (await put({ data: { done: { z: true } }, base: second.updatedAt })).json()) as any;
+    expect(new Set([first.updatedAt, second.updatedAt, third.updatedAt]).size).toBe(3);
+    expect((await put({ data: { done: {} }, base: second.updatedAt })).status).toBe(409);
+  });
+
+  it('lets an athlete name a coach, who then sees and plans their program without accepting', async () => {
+    const signup = async (email: string, extra: object = {}) =>
+      (await (await post('/v1/auth/signup', { email, password: 'long enough', ...extra })).json()) as any;
+    const req = (method: string, path: string, token: string, body?: unknown) =>
+      fetch(base + path, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+    const coach = await signup('coach@example.com', { username: '@Coach.Kim' });
+    expect(coach.user).toMatchObject({ username: 'coach.kim', coach: null });
+    expect((await post('/v1/auth/signup', { email: 'other@example.com', password: 'long enough', username: 'COACH.kim' })).status).toBe(409);
+    expect((await post('/v1/auth/signup', { email: 'bad@example.com', password: 'long enough', username: 'a b' })).status).toBe(400);
+
+    const ann = await signup('ann@example.com');
+    const bob = await signup('bob@example.com');
+    expect(ann.user.username).toBeNull();
+    // Not a coach: no athletes, and a username nobody has is refused.
+    expect((await req('GET', '/v1/coach/clients', ann.token)).status).toBe(403);
+    expect((await req('PUT', '/v1/account/coach', ann.token, { username: 'nobody' })).status).toBe(404);
+    expect((await req('PUT', '/v1/account/coach', ann.token, { username: 'ann' })).status).toBe(404);
+
+    const plan = { profile: { own: {} }, custom: [], adjustments: [], moves: {} };
+    const annSaved = (await (await req('PUT', '/v1/state', ann.token, { data: { planInput: plan, done: { 'c-1': true } }, base: null })).json()) as any;
+    expect(((await (await req('PUT', '/v1/account/coach', ann.token, { username: 'Coach.Kim' })).json()) as any).user.coach).toBe('coach.kim');
+    expect(((await (await get('/v1/me', ann.token)).json()) as any).user.coach).toBe('coach.kim');
+
+    const clients = ((await (await get('/v1/coach/clients', coach.token)).json()) as any).clients;
+    expect(clients).toEqual([{ id: ann.user.id, email: 'ann@example.com', name: null }]);
+
+    // The coach reads Ann's plan and activities, and nobody else's.
+    const annState = (await (await get(`/v1/state?client=${ann.user.id}`, coach.token)).json()) as any;
+    expect(annState).toEqual({ data: { planInput: plan, done: { 'c-1': true } }, updatedAt: annSaved.updatedAt });
+    expect((await get(`/v1/activities?client=${ann.user.id}`, coach.token)).status).toBe(200);
+    expect((await get(`/v1/state?client=${bob.user.id}`, coach.token)).status).toBe(404);
+    expect((await get(`/v1/activities?client=${bob.user.id}`, coach.token)).status).toBe(404);
+    expect((await get('/v1/state?client=not-a-uuid', coach.token)).status).toBe(404);
+    expect((await get(`/v1/state?client=${coach.user.id}`, ann.token)).status).toBe(404);
+
+    // The coach changes the plan only: Ann's ticked-off session stays.
+    const built = { ...plan, custom: [{ id: 'c-2', date: '2026-12-14' }] };
+    const coachSaved = await req('PUT', `/v1/state?client=${ann.user.id}`, coach.token, { data: { planInput: built, done: {} }, base: annSaved.updatedAt });
+    expect(coachSaved.status).toBe(200);
+    expect(((await (await get('/v1/state', ann.token)).json()) as any).data).toEqual({ planInput: built, done: { 'c-1': true } });
+    expect((await req('PUT', `/v1/state?client=${ann.user.id}`, coach.token, { data: { done: {} } })).status).toBe(400);
+    // Ann's phone saved before it saw the coach's change: told, not overwritten.
+    expect((await req('PUT', '/v1/state', ann.token, { data: { planInput: plan, done: {} }, base: annSaved.updatedAt })).status).toBe(409);
+
+    // Removing the coach ends their access.
+    expect(((await (await req('DELETE', '/v1/account/coach', ann.token)).json()) as any).user.coach).toBeNull();
+    expect((await get(`/v1/state?client=${ann.user.id}`, coach.token)).status).toBe(404);
+    expect(((await (await get('/v1/coach/clients', coach.token)).json()) as any).clients).toEqual([]);
   });
 });

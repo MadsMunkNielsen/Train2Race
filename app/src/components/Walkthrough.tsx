@@ -35,7 +35,8 @@ function scenesOf(blocks: WorkoutBlock[]): Scene[] {
 }
 
 /** Bar width for a step: its distance, or a walking distance for timed steps (as in StructureChart). */
-const weight = (s: WorkoutStep) => (s.duration.kind === 'distance' ? s.duration.meters : Math.max(60, s.duration.seconds * 1.7));
+const weight = (s: WorkoutStep) =>
+  s.duration.kind === 'distance' ? s.duration.meters : Math.max(60, (s.duration.kind === 'time' ? s.duration.seconds : s.duration.reps * 3) * 1.7);
 
 const clock = (ms: number) => {
   const s = Math.round(ms / 1000);
@@ -50,31 +51,37 @@ export function Walkthrough({ blocks, title }: { blocks: WorkoutBlock[]; title: 
   const scenes = useMemo(() => scenesOf(blocks), [blocks]);
   const total = scenes.reduce((s, x) => s + x.ms, 0);
   const starts = useMemo(() => {
+    const out: number[] = [];
     let t = 0;
-    return scenes.map((x) => {
-      const s = t;
+    for (const x of scenes) {
+      out.push(t);
       t += x.ms;
-      return s;
-    });
+    }
+    return out;
   }, [scenes]);
   // x-positions (0..1) of each bar in the chart
   const xs = useMemo(() => {
     const sum = scenes.reduce((a, x) => a + weight(x.step), 0);
+    const out: { from: number; to: number }[] = [];
     let acc = 0;
-    return scenes.map((x) => {
+    for (const x of scenes) {
       const from = acc / sum;
       acc += weight(x.step);
-      return { from, to: acc / sum };
-    });
+      out.push({ from, to: acc / sum });
+    }
+    return out;
   }, [scenes]);
 
   const [elapsed, setElapsed] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [width, setWidth] = useState(0);
   const last = useRef(0);
+  const finished = elapsed >= total;
+  // Playback stops by itself at the end.
+  const running = playing && !finished;
 
   useEffect(() => {
-    if (!playing) return;
+    if (!running) return;
     last.current = Date.now();
     const id = setInterval(() => {
       const now = Date.now();
@@ -83,14 +90,9 @@ export function Walkthrough({ blocks, title }: { blocks: WorkoutBlock[]; title: 
       setElapsed((e) => Math.min(total, e + dt));
     }, 50);
     return () => clearInterval(id);
-  }, [playing, total]);
-
-  useEffect(() => {
-    if (elapsed >= total) setPlaying(false);
-  }, [elapsed, total]);
+  }, [running, total]);
 
   const started = elapsed > 0;
-  const finished = elapsed >= total;
   let index = scenes.length - 1;
   for (let i = 0; i < scenes.length; i++) {
     if (elapsed < starts[i] + scenes[i].ms) {
@@ -106,7 +108,7 @@ export function Walkthrough({ blocks, title }: { blocks: WorkoutBlock[]; title: 
     if (finished) {
       setElapsed(0);
       setPlaying(true);
-    } else setPlaying(!playing);
+    } else setPlaying(!running);
   };
 
   const seek = (x: number) => {
@@ -173,10 +175,10 @@ export function Walkthrough({ blocks, title }: { blocks: WorkoutBlock[]; title: 
         <Pressable
           onPress={toggle}
           accessibilityRole="button"
-          accessibilityLabel={playing ? 'Pause walkthrough' : finished ? 'Replay walkthrough' : 'Play walkthrough'}
+          accessibilityLabel={running ? 'Pause walkthrough' : finished ? 'Replay walkthrough' : 'Play walkthrough'}
           style={({ pressed }) => [styles.play, pressed && { opacity: 0.8 }]}
         >
-          <Icon name={playing ? 'pause' : finished ? 'replay' : 'play'} size={26} color={C.onInk} />
+          <Icon name={running ? 'pause' : finished ? 'replay' : 'play'} size={26} color={C.onInk} />
         </Pressable>
         <View style={{ flex: 1 }}>
           <View style={styles.track}>

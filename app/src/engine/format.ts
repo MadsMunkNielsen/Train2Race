@@ -44,6 +44,7 @@ export function formatMeters(m: number): string {
 
 export function formatStepDuration(d: StepDuration): string {
   if (d.kind === 'distance') return formatMeters(d.meters);
+  if (d.kind === 'reps') return d.reps === 1 ? '1 rep' : `${d.reps} reps`;
   const s = d.seconds;
   if (s < 60) return `${s} s`;
   if (s % 60 === 0) return `${s / 60} min`;

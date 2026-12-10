@@ -10,24 +10,23 @@ import {
   formatStepDuration,
   weekdayOf,
 } from '@/engine';
-import type { ISODate, PaceRange, PlannedWorkout, RepeatBlock, WorkoutBlock, WorkoutStatus, WorkoutStep } from '@/engine';
+import type { CompletedActivity, ISODate, PaceRange, PlannedWorkout, RepeatBlock, WorkoutBlock, WorkoutStatus, WorkoutStep } from '@/engine';
 import type { WatchSyncState } from '@/services/sync';
 import { PROVIDER_LABEL } from '@/services/watch/types';
 import { useAppStore } from '@/store/appStore';
-import { C, F, GRAD, R, S, ZONE_GRAD, ZONE_LEVEL, themed } from '@/theme';
+import { C, EXTRA_GRAD, F, GRAD, R, S, SPORT_NAME, ZONE_GRAD, ZONE_LEVEL, themed } from '@/theme';
 import { CheckSquare, Grad, Icon, Txt } from './ui';
-import { noTargetText, stepTarget } from './measure';
+import { noTargetText, sizeText, stepTarget } from './measure';
 
 /** The pace that best represents the session (work pace for key sessions). */
 /** The step whose target heads a run: the main work step of a key session, the fastest block of a long run, otherwise the run itself. */
 export function primaryStep(w: PlannedWorkout): WorkoutStep | undefined {
   const steps = flattenBlocks(w.blocks);
-  const work = steps.find((s) => s.role === 'work' && s.zone !== 'repetition' && s.pace);
-  if (w.type === 'long') {
-    // Long runs are built from blocks: show the fastest block's pace.
-    const blocks = steps.filter((s) => s.role === 'work' && s.pace);
-    if (blocks.length) return blocks.reduce((a, b) => (b.pace!.target < a.pace!.target ? b : a));
-  }
+  const fastest = (list: WorkoutStep[]) => (list.length ? list.reduce((a, b) => (b.pace!.target < a.pace!.target ? b : a)) : undefined);
+  // The hardest pace of the main set (on/off kilometres: the "on" pace), leaving out strides.
+  const work = fastest(steps.filter((s) => s.role === 'work' && s.zone !== 'repetition' && s.pace));
+  // Long runs are built from blocks: show the fastest block's pace.
+  if (w.type === 'long') return fastest(steps.filter((s) => s.role === 'work' && s.pace)) ?? steps.find((s) => s.role === 'run' && s.pace);
   return (w.isKey ? work : undefined) ?? steps.find((s) => s.role === 'run' && s.pace) ?? work;
 }
 
@@ -47,6 +46,10 @@ export function primaryPaceLabel(w: PlannedWorkout): string {
  */
 export function headline(w: PlannedWorkout): { value: string; unit: string; label: string } | undefined {
   const steps = flattenBlocks(w.blocks);
+  if (w.type === 'gym') {
+    const n = new Set(steps.filter((s) => s.zone === 'gym' && s.role !== 'warmup' && s.role !== 'cooldown').map((s) => s.label)).size;
+    return { value: String(n), unit: '', label: n === 1 ? 'Exercise' : 'Exercises' };
+  }
   if (w.type === 'bike' || (w.type === 'race' && steps.some((s) => s.sport === 'swim'))) {
     const work = steps.filter((s) => s.power && s.role === 'work');
     const main = work.length ? work.reduce((a, b) => (b.power!.target > a.power!.target ? b : a)) : steps.find((s) => s.power);
@@ -168,7 +171,7 @@ export function WorkoutRow({
           </Txt>
         ) : null}
       </View>
-      <Text style={styles.km}>{formatKm(workout.distanceKm)}</Text>
+      <Text style={styles.km}>{sizeText(workout)}</Text>
       {accessory === 'moving' ? (
         <View style={styles.moving}>
           <Text style={styles.movingText}>Moving</Text>
@@ -214,6 +217,32 @@ export function RestRow({ date, day, onPress, selected, target }: { date: ISODat
 }
 
 // ---------------------------------------------------------------------------
+// A synced activity that was not part of the plan, in a list of sessions: grey, ticked.
+// The weekday shows on the day's first row only.
+
+export function ActivityRow({ activity: a, day, onPress }: { activity: CompletedActivity; day?: boolean; onPress?: () => void }) {
+  const sport = a.sport ?? 'run';
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.row, pressed && { opacity: 0.65 }]}>
+      <View style={styles.dayColWrap}>{day ? <Text style={styles.dayCol}>{WEEKDAY_SHORT[weekdayOf(a.date)]}</Text> : null}</View>
+      <Grad colors={EXTRA_GRAD} style={styles.extraSquare}>
+        <Icon name="check-bold" size={16} color="#fff" />
+      </Grad>
+      <View style={{ flex: 1, marginLeft: S.md }}>
+        <Txt v="title" numberOfLines={1}>
+          {a.name || SPORT_NAME[sport]}
+        </Txt>
+        <Txt v="small" numberOfLines={1}>
+          {SPORT_NAME[sport]} · not in your plan
+        </Txt>
+      </View>
+      <Text style={styles.km}>{formatKm(a.distanceM / 1000)}</Text>
+      <Icon name="chevron-right" size={22} color={C.ink3} />
+    </Pressable>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Week strip: one column per day with a gradient block sized by distance
 
 export function WeekStrip({
@@ -224,6 +253,9 @@ export function WeekStrip({
   onPressDay,
   onPressWorkout,
   amount = (w) => w.distanceKm,
+  extrasOn = () => [],
+  extraAmount = (a) => a.distanceM / 1000,
+  onPressActivity,
 }: {
   days: ISODate[];
   today: ISODate;
@@ -234,22 +266,53 @@ export function WeekStrip({
   onPressDay: (d: ISODate) => void;
   /** Tapping one block of a double day opens that session. */
   onPressWorkout?: (w: PlannedWorkout) => void;
+  /** Activities that were not part of the plan: grey blocks on their day, measured like the sessions. */
+  extrasOn?: (d: ISODate) => CompletedActivity[];
+  extraAmount?: (a: CompletedActivity) => number;
+  /** Tapping one grey block (on a day with more than one block) opens that activity. */
+  onPressActivity?: (a: CompletedActivity) => void;
 }) {
-  const dayKm = (d: ISODate) => workoutsOn(d).reduce((s, w) => s + amount(w), 0);
+  const dayKm = (d: ISODate) => workoutsOn(d).reduce((s, w) => s + amount(w), 0) + extrasOn(d).reduce((s, a) => s + extraAmount(a), 0);
   const maxKm = Math.max(5, ...days.map(dayKm));
   const H = 72;
   return (
     <View style={styles.strip}>
       {days.map((d) => {
         const ws = workoutsOn(d);
+        const xs = extrasOn(d);
+        const n = ws.length + xs.length;
         const isToday = d === today;
         return (
           <Pressable key={d} style={styles.stripDay} onPress={() => onPressDay(d)} accessibilityLabel={formatShortDate(d)}>
             <View style={{ height: H, justifyContent: 'flex-end', alignItems: 'center' }}>
-              {ws.length ? (
+              {/* Stacked bottom-up: the plan's sessions, then anything done outside it on top. */}
+              {[...xs].reverse().map((a) => {
+                const h = Math.max(n > 1 ? 14 : 18, (extraAmount(a) / maxKm) * H - (n - 1) * 3);
+                const block = (
+                  <Grad colors={EXTRA_GRAD} style={[styles.stripBlock, { height: h }]}>
+                    {h >= 18 ? <Icon name="check-bold" size={13} color="#fff" /> : null}
+                  </Grad>
+                );
+                return onPressActivity && n > 1 ? (
+                  <Pressable
+                    key={a.id}
+                    onPress={() => onPressActivity(a)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${formatShortDate(d)}: ${a.name || SPORT_NAME[a.sport ?? 'run']}, not in your plan`}
+                    style={({ pressed }) => [styles.stripHit, pressed && { opacity: 0.6 }]}
+                  >
+                    {block}
+                  </Pressable>
+                ) : (
+                  <View key={a.id} style={styles.stripHit}>
+                    {block}
+                  </View>
+                );
+              })}
+              {n ? (
                 [...ws].reverse().map((w) => {
                   const status = statusOf(w);
-                  const h = Math.max(ws.length > 1 ? 14 : 18, (amount(w) / maxKm) * H - (ws.length - 1) * 3);
+                  const h = Math.max(n > 1 ? 14 : 18, (amount(w) / maxKm) * H - (n - 1) * 3);
                   const block = (
                     <Grad
                       colors={GRAD[w.type]}
@@ -261,7 +324,7 @@ export function WeekStrip({
                       {status === 'completed' && h >= 18 ? <Icon name="check-bold" size={13} color="#fff" /> : null}
                     </Grad>
                   );
-                  return onPressWorkout && ws.length > 1 ? (
+                  return onPressWorkout && n > 1 ? (
                     <Pressable
                       key={w.id}
                       onPress={() => onPressWorkout(w)}
@@ -297,7 +360,8 @@ export function WeekStrip({
 
 export function StructureChart({ workout, height = 84 }: { workout: PlannedWorkout; height?: number }) {
   const steps = flattenBlocks(workout.blocks);
-  const meters = (s: WorkoutStep) => (s.duration.kind === 'distance' ? s.duration.meters : Math.max(60, s.duration.seconds * 1.7));
+  const meters = (s: WorkoutStep) =>
+    s.duration.kind === 'distance' ? s.duration.meters : Math.max(60, (s.duration.kind === 'time' ? s.duration.seconds : s.duration.reps * 3) * 1.7);
   return (
     <View style={{ flexDirection: 'row', alignItems: 'flex-end', height, gap: 2 }}>
       {steps.map((s, i) => (
@@ -363,22 +427,22 @@ export function RouteTrace({ route, width = 56, height = 72, stroke = 3 }: { rou
 // Step list
 
 function StepLine({ step, first }: { step: WorkoutStep; first?: boolean }) {
+  const target = stepTarget(step) ?? noTargetText(step);
   return (
     <View style={[styles.step, !first && styles.stepBorder]}>
       <Grad colors={ZONE_GRAD[step.zone]} style={styles.stepBar} />
       <View style={{ flex: 1 }}>
         <Txt v="title">{step.label}</Txt>
-        <Txt v="small">
-          {stepTarget(step) ?? noTargetText(step)}
-        </Txt>
+        {target ? <Txt v="small">{target}</Txt> : null}
       </View>
       <Text style={styles.stepDist}>{formatStepDuration(step.duration)}</Text>
     </View>
   );
 }
 
-/** "2.4 km", or the total time when the reps are timed (treadmill and indoor versions). */
+/** "2.4 km", or the total time when the reps are timed (treadmill and indoor versions). Gym sets: none. */
 function repeatTotal(b: RepeatBlock): string {
+  if (b.steps.some((s) => s.sport === 'gym')) return '';
   const meters = b.steps.reduce((m, s) => m + (s.duration.kind === 'distance' ? s.duration.meters : 0), 0) * b.count;
   if (meters > 0) return formatMeters(meters);
   const seconds = b.steps.reduce((t, s) => t + (s.duration.kind === 'time' ? s.duration.seconds : 0), 0) * b.count;
@@ -398,7 +462,7 @@ export function StepList({ blocks }: { blocks: WorkoutBlock[] }) {
                 <Text style={styles.repeatCountText}>{b.count}×</Text>
               </View>
               <Txt v="label" color={C.ink2}>
-                Repeat {b.count} times · {repeatTotal(b)}
+                Repeat {b.count} times{repeatTotal(b) ? ` · ${repeatTotal(b)}` : ''}
               </Txt>
             </View>
             {b.steps.map((s, j) => (
@@ -437,6 +501,7 @@ const styles = themed(() => StyleSheet.create({
   km: { fontFamily: F.semibold, fontSize: 17, color: C.ink, marginHorizontal: S.sm },
   moving: { backgroundColor: C.ink, borderRadius: R.pill, paddingHorizontal: 10, height: 26, justifyContent: 'center' },
   movingText: { fontFamily: F.bold, fontSize: 12, color: C.onInk },
+  extraSquare: { width: 26, height: 26, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   restSquare: {
     width: 26,
     height: 26,

@@ -5,19 +5,21 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { TabHeader } from '@/components/TabHeader';
 import { amountOf, doneAmountOf, isTriPlan } from '@/components/measure';
 import { PlanOverview } from '@/components/PlanOverview';
-import { RaceTimes } from '@/components/RaceTimes';
+import { EstimatedLifts, RaceTimes } from '@/components/RaceTimes';
 import type { TypeFilter } from '@/components/PlanOverview';
 import { Button, Card, Icon, Pill, Segmented, Txt, tick } from '@/components/ui';
 import { DragRow, useDragState } from '@/components/DragRow';
 import type { DragHandlers } from '@/components/DragRow';
-import { RestRow, WorkoutRow } from '@/components/workout';
+import { ActivityRow, RestRow, WorkoutRow } from '@/components/workout';
 import {
   sportKm,
+  activitySportKm,
   RACE_LABEL,
   addDays,
   canMoveTo,
   formatDayMonth,
   formatShortDate,
+  isRunSession,
   moveWorkout,
   triLabel,
   resetWeekMoves,
@@ -25,7 +27,7 @@ import {
   weekdayOf,
   weekWarnings,
 } from '@/engine';
-import type { ISODate, PlanWeek, PlannedWorkout, Sport, WorkoutType } from '@/engine';
+import type { CompletedActivity, ISODate, PlanWeek, PlannedWorkout, Sport, WorkoutType } from '@/engine';
 import { syncWatch } from '@/services/sync';
 import { useAppStore, usePlanView } from '@/store/appStore';
 import type { PlanView } from '@/store/appStore';
@@ -51,7 +53,7 @@ export default function PlanScreen() {
   };
   const types = useMemo(() => {
     const present = new Set(view?.plan.workouts.map((w) => w.type));
-    return (['swim', 'bike', 'brick', 'easy', 'long', 'tempo', 'intervals', 'fartlek', 'racePace', 'timeTrial', 'recovery'] as WorkoutType[]).filter((t) =>
+    return (['swim', 'bike', 'brick', 'gym', 'easy', 'long', 'tempo', 'intervals', 'fartlek', 'racePace', 'timeTrial', 'recovery'] as WorkoutType[]).filter((t) =>
       present.has(t),
     );
   }, [view?.plan]);
@@ -80,7 +82,7 @@ export default function PlanScreen() {
       />
       <ScrollView contentContainerStyle={styles.content} scrollEnabled={!dragging}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filters} contentContainerStyle={{ gap: S.sm, paddingHorizontal: S.lg }}>
-          <Pill label={isTriPlan(plan) ? 'All sessions' : 'All runs'} selected={filter === 'all'} onPress={() => setFilter('all')} />
+          <Pill label={isTriPlan(plan) || plan.profile.program === 'hybrid' ? 'All sessions' : 'All runs'} selected={filter === 'all'} onPress={() => setFilter('all')} />
           {types.map((t) => (
             <Pill key={t} label={TYPE_LABEL[t]} type={t} selected={filter === t} onPress={() => setFilter(filter === t ? 'all' : t)} />
           ))}
@@ -111,6 +113,7 @@ export default function PlanScreen() {
         />
 
         {plan.profile.own ? null : <RaceTimes view={view} />}
+        {plan.profile.program === 'hybrid' ? <EstimatedLifts view={view} /> : null}
 
         <View style={{ marginTop: S.xl }}>
           <Segmented
@@ -181,6 +184,8 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
   const days = Array.from({ length: 7 }, (_, i) => addDays(week.startDate, i)).filter(
     (d) => d >= plan.startDate && d <= plan.raceDate,
   );
+  // Runs, rides and swims done outside the plan, on their day (grey; only under "All").
+  const extras = filter === 'all' ? days.flatMap(view.extrasOn) : [];
   const movable = workouts.some((w) => w.type !== 'race' && w.slot !== 'pm' && w.date >= today);
   const prevMonday = addDays(week.startDate, -7);
   const lastWeek = (plan.custom ?? []).filter((s) => s.date >= prevMonday && s.date < week.startDate);
@@ -215,13 +220,13 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
     if (pickedWorkout) moveTo(pickedWorkout, date);
   };
 
-  // Drag and drop: where each day's row sits in the list, the day under the dragged row, and
-  // the time the last drag ended (the tap that ends a drag must not also pick the row).
+  // Drag and drop: where each day's row sits in the list and the day under the dragged row.
   const dayLayout = useRef<Record<ISODate, { y: number; h: number }>>({});
   const [dragId, setDragId] = useState<string>();
   const [hover, setHover] = useState<ISODate>();
   const hoverRef = useRef<ISODate>(undefined);
-  const lastDragEnd = useRef(0);
+  // Set for a moment after a drag ends: the tap that ends a drag must not also pick the row.
+  const [justDragged, setJustDragged] = useState(false);
   const dayUnder = (w: PlannedWorkout, dy: number): ISODate | undefined => {
     const from = dayLayout.current[w.date];
     if (!from) return undefined;
@@ -249,24 +254,17 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
     onEnd(_dy, cancelled) {
       const target = hoverRef.current;
       hoverRef.current = undefined;
-      lastDragEnd.current = Date.now();
+      setJustDragged(true);
+      setTimeout(() => setJustDragged(false), 400);
       setHover(undefined);
       setDragId(undefined);
       if (!cancelled && target) moveTo(w, target);
       else setPicked(undefined);
     },
   });
-  // One stable handler object per row whose content is refreshed every render (the gesture keeps the ref).
-  const dragRefs = useRef<Record<string, { current: DragHandlers }>>({});
-  const dragHandlers = (w: PlannedWorkout) => {
-    const ref = (dragRefs.current[w.id] ??= { current: handlersFor(w) });
-    ref.current = handlersFor(w);
-    return ref;
-  };
-
   const onRow = (w: PlannedWorkout) => {
     if (!editing) return router.push(`/workout/${w.id}`);
-    if (Date.now() - lastDragEnd.current < 400) return;
+    if (justDragged) return;
     if (pickedWorkout && pickedWorkout.id !== w.id) return drop(w.date);
     if (w.type === 'race' || w.date < today || w.slot === 'pm') return;
     tick();
@@ -337,7 +335,7 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
             <Text style={styles.progressValue}>{started ? `${doneCount}/${workouts.length}` : workouts.length}</Text>
           </Text>
           <Text style={styles.progressLabel}>
-            Distance{' '}
+            {tri ? 'Time ' : 'Distance '}
             <Text style={styles.progressValue}>
               {started ? `${doneKm.toFixed(1)}/${plannedKm.toFixed(1)} ${tri ? 'h' : 'km'}` : `${plannedKm.toFixed(1)} ${tri ? 'h' : 'km'}`}
             </Text>
@@ -377,7 +375,7 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
                 }}
               >
                 {w ? (
-                  <DragRow enabled={canDrag} lifted={w.id === dragId} handlers={dragHandlers(w)}>
+                  <DragRow enabled={canDrag} lifted={w.id === dragId} handlers={handlersFor(w)}>
                     <WorkoutRow
                       workout={w}
                       status={view.statusOf(w)}
@@ -414,24 +412,44 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
                       <WorkoutRow workout={w} status={view.statusOf(w)} day linked={ws.length > 1} onPress={() => onRow(w)} />
                     </View>
                   ))}
-                  {canAdd || !ws.length ? (
-                    <AddRow date={d} showDay={!ws.length} disabled={!canAdd} onPress={() => router.push(`/build?date=${d}`)} />
+                  {view.extrasOn(d).map((a, k) => (
+                    <View key={a.id}>
+                      {ws.length || k > 0 ? <View style={styles.sameDayDivider} /> : null}
+                      <ActivityRow activity={a} day={!ws.length && k === 0} onPress={() => router.push(`/run/${a.id}`)} />
+                    </View>
+                  ))}
+                  {canAdd || !(ws.length + view.extrasOn(d).length) ? (
+                    <AddRow date={d} showDay={!(ws.length + view.extrasOn(d).length)} disabled={!canAdd} onPress={() => router.push(`/build?date=${d}`)} />
                   ) : null}
                 </View>
               );
             })
-          : shown.map((w, i) => (
-            <View key={w.id} style={i > 0 && !(w.slot === 'pm' && shown[i - 1].date === w.date) && styles.rowDivider}>
-              {i > 0 && w.slot === 'pm' && shown[i - 1].date === w.date ? <View style={styles.sameDayDivider} /> : null}
-              <WorkoutRow
-                workout={w}
-                status={view.statusOf(w)}
-                day
-                linked={w.slot === 'am' ? shown[i + 1]?.date === w.date : w.slot === 'pm' && shown[i - 1]?.date === w.date}
-                onPress={() => onRow(w)}
-              />
-            </View>
-          ))}
+          : listRows(shown, extras).map((r, i, rows) => {
+              const prev = rows[i - 1];
+              const sameDay = !!prev && prev.date === r.date;
+              if (r.a) {
+                return (
+                  <View key={r.a.id} style={i > 0 && !sameDay && styles.rowDivider}>
+                    {sameDay ? <View style={styles.sameDayDivider} /> : null}
+                    <ActivityRow activity={r.a} day={!sameDay} onPress={() => router.push(`/run/${r.a!.id}`)} />
+                  </View>
+                );
+              }
+              const w = r.w!;
+              const pmAfterAm = w.slot === 'pm' && prev?.w?.date === w.date;
+              return (
+                <View key={w.id} style={i > 0 && !pmAfterAm && styles.rowDivider}>
+                  {pmAfterAm ? <View style={styles.sameDayDivider} /> : null}
+                  <WorkoutRow
+                    workout={w}
+                    status={view.statusOf(w)}
+                    day
+                    linked={w.slot === 'am' ? rows[i + 1]?.w?.date === w.date : pmAfterAm}
+                    onPress={() => onRow(w)}
+                  />
+                </View>
+              );
+            })}
       {!own && !editing && addDays(week.startDate, 6) >= today && week.startDate < plan.raceDate ? (
         <View style={styles.editFoot}>
           <Button
@@ -463,9 +481,9 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
           />
         </View>
       ) : null}
-      {!own && !editing && !shown.length ? (
+      {!own && !editing && !shown.length && !extras.length ? (
         <Txt v="small" style={{ padding: S.xl }}>
-          No {filter === 'all' ? 'runs' : TYPE_LABEL[filter as WorkoutType].toLowerCase() + ' sessions'} this week.
+          No {filter !== 'all' ? `${TYPE_LABEL[filter as WorkoutType].toLowerCase()} sessions` : workouts.every(isRunSession) ? 'runs' : 'sessions'} this week.
         </Txt>
       ) : null}
 
@@ -504,6 +522,12 @@ function WeekCard({ week, view, filter, current }: { week: PlanWeek; view: PlanV
 // ---------------------------------------------------------------------------
 
 
+/** The week's sessions and the activities done outside the plan, by date; on a day, the plan's sessions (AM, PM) first. */
+function listRows(shown: PlannedWorkout[], extras: CompletedActivity[]): { date: ISODate; w?: PlannedWorkout; a?: CompletedActivity }[] {
+  const rows = [...shown.map((w, k) => ({ date: w.date, k, w })), ...extras.map((a, k) => ({ date: a.date, k: shown.length + k, a }))];
+  return rows.sort((x, y) => x.date.localeCompare(y.date) || x.k - y.k);
+}
+
 /** Own programs: an empty slot on a day, tap to build a session there. */
 function AddRow({ date, showDay, disabled, onPress }: { date: ISODate; showDay: boolean; disabled: boolean; onPress: () => void }) {
   return (
@@ -541,12 +565,13 @@ function doneOf(view: PlanView, w: PlannedWorkout): number {
   return doneAmountOf(view.plan, view.matches.get(w.id));
 }
 
-/** Done km per sport. A multi-sport session (brick, race) or one ticked off by hand counts as planned. */
+/** Done km per sport: a brick's synced legs each to their sport; one ticked off by hand (or a brick with one leg synced) counts as planned. */
 function doneSportOf(view: PlanView, w: PlannedWorkout): Record<Sport, number> {
-  const none = { swim: 0, bike: 0, run: 0 };
+  const none = { swim: 0, bike: 0, run: 0, gym: 0 };
   if (view.doneByHand(w)) return sportKm(w);
   const act = view.matches.get(w.id);
   if (!act) return none;
+  if (act.legs) return { ...none, ...activitySportKm(act) };
   const planned = sportKm(w);
   const sports = (Object.keys(planned) as Sport[]).filter((k) => planned[k] > 0);
   if (sports.length > 1) return planned;

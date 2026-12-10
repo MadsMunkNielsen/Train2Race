@@ -10,6 +10,7 @@ import type { FetchFn } from './garmin/oauth.js';
 import { toGarminWorkout } from './garmin/workoutMapper.js';
 import { CorosNotConnected, CorosService } from './coros/service.js';
 import { AppleAuth, AppleTokenError, nonceMatches } from './auth/apple.js';
+import { checkPassword, hashPassword } from './auth/password.js';
 import type { AppUser, Store } from './store.js';
 import type { PlannedWorkout } from './types.js';
 
@@ -42,9 +43,26 @@ function fullName(v: unknown): string | undefined {
   return undefined;
 }
 
-const publicUser = (u: AppUser) => ({ id: u.id, name: u.name ?? null, email: u.email ?? null, appleLinked: !!u.appleSub && !u.appleSub.startsWith('dev:') });
+/** Coach usernames: 3–30 of a–z, 0–9, _ . - (stored lower-case), starting with a letter or digit. */
+const USERNAME = /^[a-z0-9][a-z0-9_.-]{2,29}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const cleanUsername = (v: unknown) =>
+  String(v ?? '')
+    .trim()
+    .replace(/^@/, '')
+    .toLowerCase();
 
 export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = console.log }: Deps) {
+  /** What the app sees of an account: username is set for coaches, coach is an athlete's coach's username. */
+  const publicUser = async (u: AppUser) => ({
+    id: u.id,
+    name: u.name ?? null,
+    email: u.email ?? null,
+    appleLinked: !!u.appleSub && !u.appleSub.startsWith('dev:'),
+    username: u.username ?? null,
+    coach: (u.coachId && (await store.getUser(u.coachId))?.username) || null,
+  });
+
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '25mb' })); // activity details with samples can be large
@@ -100,7 +118,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   // ---------------------------------------------------------------------------
   // App API
 
-  /** Signed in with a session token: a device account, or an older Sign in with Apple account. */
+  /** Signed in with a session token: an email account, or an older device or Sign in with Apple account. */
   const auth = async (req: AuthedRequest, res: Response, next: NextFunction) => {
     const token = bearer(req);
     const user = token ? await store.findUserBySession(token) : undefined;
@@ -116,11 +134,94 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   // ---------------------------------------------------------------------------
   // Accounts
 
-  /** An anonymous account for this phone or browser: its session token is the only key. */
-  // ponytail: no rate limit, so anyone can create empty accounts; add one per IP if that gets abused.
-  app.post('/v1/auth/device', async (_req, res) => {
-    const user = await store.createUser();
-    res.json({ token: await store.createSession(user.id), user: publicUser(user) });
+  // Email and password. Each person has their own account; the phone keeps its session token in
+  // the keychain, so it stays signed in. A device account (older installs, which made one when a
+  // watch was first connected) sends its token along: signing up turns it into the new account,
+  // and logging in moves its watch connections over, so nobody has to connect their watch again.
+
+  const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const credentials = (req: Request, res: Response): { email: string; password: string } | undefined => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    if (!EMAIL.test(email) || email.length > 200) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return undefined;
+    }
+    if (password.length < 8 || password.length > 200) {
+      res.status(400).json({ error: 'Use a password of at least 8 characters.' });
+      return undefined;
+    }
+    return { email, password };
+  };
+  /** The device account (no Apple id, no password) the request is signed in as, if any. */
+  const deviceAccount = async (req: Request) => {
+    const token = bearer(req);
+    const user = token ? await store.findUserBySession(token) : undefined;
+    return user && !user.appleSub && !(await store.hasLogin(user.id)) ? user : undefined;
+  };
+
+  // ponytail: failed logins are counted per email in memory (lost on restart, per server); use the database with several servers.
+  const failures = new Map<string, { count: number; until: number }>();
+  const LOCK_AFTER = 10;
+  const LOCK_MS = 15 * 60_000;
+  const locked = (key: string) => {
+    const f = failures.get(key);
+    return !!f && f.count >= LOCK_AFTER && f.until > now();
+  };
+  const failed = (key: string) => {
+    const f = failures.get(key);
+    if (failures.size > 10_000) for (const [k, v] of failures) if (v.until <= now()) failures.delete(k);
+    failures.set(key, { count: (f && f.until > now() ? f.count : 0) + 1, until: now() + LOCK_MS });
+  };
+
+  const USERNAME_TAKEN = 'This username is taken. Pick another one.';
+
+  /** A username in the body makes a coach account. */
+  app.post('/v1/auth/signup', async (req, res) => {
+    const c = credentials(req, res);
+    if (!c) return;
+    const username = req.body?.username === undefined ? undefined : cleanUsername(req.body.username);
+    if (username !== undefined && !USERNAME.test(username)) {
+      res.status(400).json({ error: 'Use a username of 3 to 30 letters, digits, dots, dashes or underscores.' });
+      return;
+    }
+    if (await store.findLogin(c.email)) {
+      res.status(409).json({ error: 'There is already an account with this email. Log in instead.' });
+      return;
+    }
+    if (username && (await store.findCoach(username))) {
+      res.status(409).json({ error: USERNAME_TAKEN });
+      return;
+    }
+    const user = (await deviceAccount(req)) ?? (await store.createUser());
+    try {
+      await store.setLogin(user.id, c.email, await hashPassword(c.password), username);
+    } catch {
+      // Two sign-ups with the same email or username at once: the unique indexes let one through.
+      const taken = username && (await store.findCoach(username));
+      res.status(409).json({ error: taken ? USERNAME_TAKEN : 'There is already an account with this email. Log in instead.' });
+      return;
+    }
+    res.json({ token: await store.createSession(user.id), user: await publicUser((await store.getUser(user.id))!) });
+  });
+
+  app.post('/v1/auth/login', async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    if (locked(email)) {
+      res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+      return;
+    }
+    const login = email && password ? await store.findLogin(email) : undefined;
+    if (!login || !(await checkPassword(password, login.passwordHash))) {
+      failed(email);
+      res.status(401).json({ error: 'Wrong email or password.' });
+      return;
+    }
+    failures.delete(email);
+    const device = await deviceAccount(req);
+    if (device && device.id !== login.user.id) await store.mergeUser(device.id, login.user.id);
+    res.json({ token: await store.createSession(login.user.id), user: await publicUser(login.user) });
   });
 
   // Sign in with Apple (older installs; the app no longer asks for it)
@@ -183,7 +284,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
       }
     }
     const sessionToken = await store.createSession(user.id);
-    res.json({ token: sessionToken, user: publicUser((await store.getUser(user.id))!) });
+    res.json({ token: sessionToken, user: await publicUser((await store.getUser(user.id))!) });
   });
 
   /** Development only (DEV_LOGIN=1): sign in without Apple, e.g. from the web build. */
@@ -195,16 +296,153 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
     const devId = String(req.body?.devId ?? 'developer').replace(/[^\w-]/g, '').slice(0, 40) || 'developer';
     const sub = `dev:${devId}`;
     const user = (await store.findUserByAppleSub(sub)) ?? (await store.createUser({ appleSub: sub, name: fullName(req.body?.name) ?? 'Developer' }));
-    res.json({ token: await store.createSession(user.id), user: publicUser(user) });
+    res.json({ token: await store.createSession(user.id), user: await publicUser(user) });
   });
 
-  app.get('/v1/me', auth, (req: AuthedRequest, res) => {
-    res.json({ user: publicUser(req.user!) });
+  app.get('/v1/me', auth, async (req: AuthedRequest, res) => {
+    res.json({ user: await publicUser(req.user!) });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Coaches. An athlete makes a coach account their coach by entering its username (the coach
+  // doesn't have to accept). The coach then reads that athlete's plan and activities, and changes
+  // the plan, through the same routes as the athlete, with ?client=<athlete id>.
+
+  /** Whose plan a request is about: the signed-in user's, or with ?client= an athlete who named this user as coach. */
+  const subjectOf = async (req: AuthedRequest, res: Response): Promise<string | undefined> => {
+    const client = req.query.client;
+    if (client === undefined) return req.user!.id;
+    const athlete = typeof client === 'string' && UUID.test(client) ? await store.getUser(client) : undefined;
+    if (!athlete || athlete.coachId !== req.user!.id) {
+      res.status(404).json({ error: 'This athlete is not one of yours.' });
+      return undefined;
+    }
+    return athlete.id;
+  };
+
+  app.put('/v1/account/coach', auth, async (req: AuthedRequest, res) => {
+    const username = cleanUsername(req.body?.username);
+    const coach = USERNAME.test(username) ? await store.findCoach(username) : undefined;
+    if (!coach || coach.id === req.user!.id) {
+      res.status(404).json({ error: 'There is no coach with this username.' });
+      return;
+    }
+    await store.setCoach(req.user!.id, coach.id);
+    res.json({ user: await publicUser((await store.getUser(req.user!.id))!) });
+  });
+
+  app.delete('/v1/account/coach', auth, async (req: AuthedRequest, res) => {
+    await store.setCoach(req.user!.id, null);
+    res.json({ user: await publicUser((await store.getUser(req.user!.id))!) });
+  });
+
+  app.get('/v1/coach/clients', auth, async (req: AuthedRequest, res) => {
+    if (!req.user!.username) {
+      res.status(403).json({ error: 'Only coach accounts have athletes.' });
+      return;
+    }
+    const athletes = await store.listAthletes(req.user!.id);
+    res.json({ clients: athletes.map((a) => ({ id: a.id, email: a.email ?? null, name: a.name ?? null })) });
+  });
+
+  /** The plan and progress the app saved for this account (data is null before the first save). */
+  app.get('/v1/state', auth, async (req: AuthedRequest, res) => {
+    const userId = await subjectOf(req, res);
+    if (!userId) return;
+    const state = await store.getState(userId);
+    res.json({ data: state?.data ?? null, updatedAt: state?.updatedAt ?? null });
+  });
+
+  /**
+   * Saves the plan and progress. With base (the updatedAt the app last loaded or saved, null for
+   * none) only if nobody saved since: otherwise 409 with what is stored, so the app can put its
+   * changes on top. A coach changes only the plan (planInput); progress and the watch stay the athlete's.
+   */
+  app.put('/v1/state', auth, async (req: AuthedRequest, res) => {
+    const userId = await subjectOf(req, res);
+    if (!userId) return;
+    const data = req.body?.data;
+    const base = req.body?.base;
+    const coach = userId !== req.user!.id;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || (base !== undefined && base !== null && typeof base !== 'string')) {
+      res.status(400).json({ error: 'Body must be { data: object, base?: string | null }' });
+      return;
+    }
+    if (coach && (!data.planInput || typeof data.planInput !== 'object')) {
+      res.status(400).json({ error: 'A coach saves the plan: { data: { planInput } }' });
+      return;
+    }
+    const saved = await store.putState(userId, data, { base, planOnly: coach });
+    if ('conflict' in saved) {
+      res.status(409).json({ error: 'The plan was changed elsewhere.', current: saved.conflict });
+      return;
+    }
+    res.json(saved);
   });
 
   app.post('/v1/auth/signout', auth, async (req: AuthedRequest, res) => {
     await store.deleteSession(req.token!);
     res.status(204).end();
+  });
+
+  // Account settings: both need the current password, and share the login's lockout.
+  // A wrong password is 403, not 401: the app reads 401 as "signed out".
+  const currentPasswordOk = async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const hash = await store.getPasswordHash(user.id);
+    if (!hash) {
+      res.status(400).json({ error: 'This account has no password.' });
+      return false;
+    }
+    const key = user.email?.toLowerCase() ?? user.id;
+    if (locked(key)) {
+      res.status(429).json({ error: 'Too many attempts. Try again in 15 minutes.' });
+      return false;
+    }
+    if (!(await checkPassword(String(req.body?.password ?? ''), hash))) {
+      failed(key);
+      res.status(403).json({ error: 'Your current password is wrong.' });
+      return false;
+    }
+    failures.delete(key);
+    return true;
+  };
+
+  /** Changes the password. Every other phone signed in to the account is signed out. */
+  app.post('/v1/account/password', auth, async (req: AuthedRequest, res) => {
+    const next = String(req.body?.newPassword ?? '');
+    if (next.length < 8 || next.length > 200) {
+      res.status(400).json({ error: 'Use a new password of at least 8 characters.' });
+      return;
+    }
+    if (!(await currentPasswordOk(req, res))) return;
+    const user = req.user!;
+    await store.setLogin(user.id, user.email!, await hashPassword(next));
+    await store.deleteOtherSessions(user.id, req.token!);
+    res.status(204).end();
+  });
+
+  /** Changes the email the account logs in with. */
+  app.post('/v1/account/email', auth, async (req: AuthedRequest, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!EMAIL.test(email) || email.length > 200) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (!(await currentPasswordOk(req, res))) return;
+    const user = req.user!;
+    const taken = await store.findLogin(email);
+    if (taken && taken.user.id !== user.id) {
+      res.status(409).json({ error: 'There is already an account with this email.' });
+      return;
+    }
+    try {
+      await store.setLogin(user.id, email, (await store.getPasswordHash(user.id))!);
+    } catch {
+      res.status(409).json({ error: 'There is already an account with this email.' });
+      return;
+    }
+    res.json({ user: await publicUser((await store.getUser(user.id))!) });
   });
 
   /** Deletes the account: watch connections, pushed-workout ids, synced activities, sessions, and Sign in with Apple. */
@@ -317,7 +555,8 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   });
 
   app.get('/v1/activities', auth, async (req: AuthedRequest, res) => {
-    const userId = req.user!.id;
+    const userId = await subjectOf(req, res);
+    if (!userId) return;
     const since = String(req.query.since ?? '0000-01-01');
     if (!ISO_DATE.test(since) && since !== '0000-01-01') {
       res.status(400).json({ error: 'since must be YYYY-MM-DD' });

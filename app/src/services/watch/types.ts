@@ -34,6 +34,6 @@ export interface WatchClient {
   /** Creates or replaces the workout on the user's watch calendar. */
   upsertWorkout(workout: PlannedWorkout): Promise<PushResult>;
   deleteWorkout(workoutId: string): Promise<void>;
-  /** Runs recorded on the watch since a date (inclusive). */
-  fetchActivities(since: ISODate): Promise<CompletedActivity[]>;
+  /** Runs recorded on the watch since a date (inclusive); a coach passes the athlete's id. */
+  fetchActivities(since: ISODate, client?: string): Promise<CompletedActivity[]>;
 }

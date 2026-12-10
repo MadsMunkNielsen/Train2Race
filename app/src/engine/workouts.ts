@@ -62,13 +62,22 @@ export function estimatePace(s: WorkoutStep, vdot: number): number {
   return paceRangeForZone('recovery', vdot)!.target; // recovery jog
 }
 
+/** Gym steps: about 3 s per rep, and 5:00 /km for distances (row, SkiErg, carries) unless the step says otherwise. */
+const GYM_SEC_PER_REP = 3;
+const GYM_PACE = 300;
+
 export function estimateStep(s: WorkoutStep, vdot: number): { km: number; sec: number } {
+  const d = s.duration;
+  // Gym sessions add time, never km: their distances are stations, not running.
+  if (s.sport === 'gym' || d.kind === 'reps') {
+    return { km: 0, sec: d.kind === 'time' ? d.seconds : d.kind === 'reps' ? d.reps * GYM_SEC_PER_REP : (d.meters / 1000) * (s.estPace ?? GYM_PACE) };
+  }
   const pace = estimatePace(s, vdot);
-  if (s.duration.kind === 'distance') {
-    const km = s.duration.meters / 1000;
+  if (d.kind === 'distance') {
+    const km = d.meters / 1000;
     return { km, sec: km * pace };
   }
-  return { km: s.duration.seconds / pace, sec: s.duration.seconds };
+  return { km: d.seconds / pace, sec: d.seconds };
 }
 
 export function estimateBlocks(blocks: WorkoutBlock[], vdot: number): { km: number; sec: number } {
@@ -739,7 +748,8 @@ export interface LongRunOpts {
  *  - progressive: easy, then stretches that get faster, 1 km easy to finish;
  *  - block: 2 km easy, two blocks at pace with 1 km easy between and after;
  *  - one block: 2 km easy, one long block at pace, 2 km easy.
- * The pace is steady in base, lighter and taper weeks, marathon pace in build and peak.
+ * The pace is steady in base and lighter weeks, marathon pace in build and peak; in the taper the long
+ * run is easy with a marathon-pace finish.
  * Time at pace is capped by the runner's weekly volume.
  */
 export function longRun(ctx: BuildCtx, km: number, opts: LongRunOpts = {}): BuiltSession {
@@ -753,6 +763,17 @@ export function longRun(ctx: BuildCtx, km: number, opts: LongRunOpts = {}): Buil
   const at = (zone: Zone, k: number) => makeStep('work', zone, ZONE_LABEL[zone], kmDur(k), ctx.vdot);
   const kmLabel = formatKm(km).replace(' ', NB);
   const variant = km < 8 ? 0 : n % 3;
+
+  // Taper: an easy long run that finishes with a stretch at marathon pace, to stay sharp without the fatigue.
+  if (phase === 'taper' && km >= 8) {
+    const block = Math.max(1, Math.min(r(km * 0.2), Math.floor(workCapKm('marathon', ctx.weekKm, ctx.capScale))));
+    return {
+      type: 'long',
+      title: `${kmLabel} long run`,
+      subtitle: `Easy, then ${formatKm(block)} at ${PACE_NAME.marathon}`,
+      blocks: [easy(km - block - 1, 'Start easy'), at('marathon', block), easy(1, 'Finish easy')],
+    };
+  }
 
   if (variant === 1) {
     const block = Math.max(1, Math.min(whole ? Math.floor((km - 4) / 2) : roundHalf((km - 4) / 2), Math.floor(capKm / 2)));

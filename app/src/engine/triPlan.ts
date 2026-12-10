@@ -132,7 +132,7 @@ interface Session {
 
 type Built = { date: ISODate; s: BuiltSession; isKey: boolean; vdot: number; slot?: 'am' | 'pm'; sport: Sport };
 
-const SPORT_ORDER: Record<Sport, number> = { swim: 0, bike: 1, run: 2 };
+const SPORT_ORDER: Record<Sport, number> = { swim: 0, bike: 1, run: 2, gym: 3 };
 
 /**
  * Cost of a whole week's placement: two sessions of one sport on a day, two hard sessions on

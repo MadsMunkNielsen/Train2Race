@@ -1,8 +1,13 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import { StyleSheet, Text, View } from 'react-native';
-import { IconButton } from '@/components/ui';
-import { C, F, S, themed } from '@/theme';
+import { useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Sheet } from '@/components/Sheet';
+import { Divider, Icon, IconButton, Txt, tick } from '@/components/ui';
+import { refreshCoach, selectClient } from '@/services/account';
+import type { Client } from '@/services/account';
+import { useAppStore } from '@/store/appStore';
+import { C, F, R, S, themed } from '@/theme';
 
 // TRAIN2RACE icon, white version (assets/brand/train2race-icon-white.svg), drawn in a 200×200 box.
 const BARS = [
@@ -31,10 +36,12 @@ export function AppMark({ size = 44 }: { size?: number }) {
   );
 }
 
-/** Top bar shared by the three tabs: logo left, tab name centred, settings right. */
+/** Top bar shared by the tabs: logo left, tab name centred, settings right; for a coach, the athlete switcher under it. */
 export function TabHeader({ title, subtitle }: { title: string; subtitle?: string }) {
   const router = useRouter();
+  const coach = useAppStore((s) => !!s.account?.username);
   return (
+    <>
     <View style={styles.bar}>
       <AppMark />
       <View style={styles.center} pointerEvents="none">
@@ -49,6 +56,82 @@ export function TabHeader({ title, subtitle }: { title: string; subtitle?: strin
       </View>
       <IconButton icon="cog-outline" label="Settings" onPress={() => router.push('/settings')} />
     </View>
+    {coach ? <ClientSwitcher /> : null}
+    </>
+  );
+}
+
+export const clientLabel = (c: Client) => c.name ?? c.email ?? 'Athlete';
+
+/** The athlete the app shows; tap to switch to another. */
+export function ClientSwitcher() {
+  const clients = useAppStore((s) => s.clients);
+  const client = useAppStore((s) => s.client);
+  const username = useAppStore((s) => s.account?.username);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string>();
+  const [error, setError] = useState<string>();
+  const current = clients.find((c) => c.id === client);
+
+  const pick = async (id: string) => {
+    if (id === client) return setOpen(false);
+    setBusy(id);
+    setError(undefined);
+    try {
+      await selectClient(id);
+      tick();
+      setOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  return (
+    <>
+      <Pressable
+        onPress={() => {
+          tick();
+          setError(undefined);
+          setOpen(true);
+          // Athletes who added this coach since the app opened show up too.
+          refreshCoach().catch(() => undefined);
+        }}
+        style={styles.switcher}
+        accessibilityRole="button"
+        accessibilityLabel={`Athlete: ${current ? clientLabel(current) : 'none'}. Switch athlete`}
+      >
+        <Icon name="account-switch-outline" size={20} color={C.ink} />
+        <Txt v="label" numberOfLines={1} style={{ flex: 1 }}>
+          {current ? clientLabel(current) : clients.length ? 'Pick an athlete' : 'No athletes yet'}
+        </Txt>
+        <Icon name="chevron-down" size={22} color={C.ink2} />
+      </Pressable>
+      <Sheet open={open} onClose={() => setOpen(false)} title="Your athletes">
+        <ScrollView style={{ maxHeight: 420 }}>
+          {clients.map((c, i) => (
+            <View key={c.id}>
+              {i ? <Divider /> : null}
+              <Pressable onPress={() => pick(c.id)} style={styles.row} accessibilityRole="button" accessibilityState={{ selected: c.id === client }}>
+                <Txt v="body" numberOfLines={1} style={{ flex: 1 }}>
+                  {clientLabel(c)}
+                </Txt>
+                {busy === c.id ? <ActivityIndicator color={C.ink} /> : c.id === client ? <Icon name="check" size={22} color={C.ink} /> : null}
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+        {error ? (
+          <Txt v="small" color={C.danger} style={{ marginTop: S.md }}>
+            {error}
+          </Txt>
+        ) : null}
+        <Txt v="small" style={{ marginTop: S.lg }}>
+          {`Athletes add you in their app under Settings → Coach with your username, @${username}. You don't need to accept.`}
+        </Txt>
+      </Sheet>
+    </>
   );
 }
 
@@ -71,4 +154,18 @@ const styles = themed(() => StyleSheet.create({
   center: { position: 'absolute', left: 76, right: 76, top: S.sm, bottom: S.md, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: F.display, fontSize: 26, lineHeight: 30, color: C.ink },
   subtitle: { fontFamily: F.medium, fontSize: 12, lineHeight: 16, color: C.ink2, marginTop: 1 },
+  switcher: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: S.sm,
+    marginHorizontal: S.lg,
+    marginBottom: S.md,
+    paddingHorizontal: S.lg,
+    height: 44,
+    borderRadius: R.pill,
+    backgroundColor: C.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: C.line,
+  },
+  row: { flexDirection: 'row', alignItems: 'center', gap: S.md, paddingVertical: 14, minHeight: 48 },
 }));

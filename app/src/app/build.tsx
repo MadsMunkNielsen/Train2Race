@@ -1,14 +1,19 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import type { ReactNode } from 'react';
 import { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { DaySheet } from '@/components/Sheet';
+import { DaySheet, Sheet } from '@/components/Sheet';
 import { Button, Card, Icon, Segmented, TypeBadge, Txt, tick } from '@/components/ui';
 import type { IconName } from '@/components/ui';
 import {
+  EXERCISES,
+  GYM_GROUPS,
+  brickTemplates,
   ZONE_LABEL,
+  durationText,
   estimateStep,
+  exerciseStep,
   formatLongDate,
   formatPace,
   namedTargets,
@@ -26,7 +31,7 @@ import {
   templates,
   withTarget,
 } from '@/engine';
-import type { ISODate, OwnTargets, Sport, StepDuration, Template, WorkoutBlock, WorkoutStep, WorkoutType, Zone } from '@/engine';
+import type { GymGroup, ISODate, OwnTargets, Sport, StepDuration, Template, WorkoutBlock, WorkoutStep, WorkoutType, Zone } from '@/engine';
 import { syncWatch } from '@/services/sync';
 import { useAppStore, usePlanView } from '@/store/appStore';
 import { C, F, R, S, themed } from '@/theme';
@@ -40,17 +45,24 @@ interface Draft {
   sport: Sport;
   type: WorkoutType;
   title: string;
+  /** Gym sessions: which exercise list the picker opens on. */
+  group?: GymGroup;
   warmup?: WorkoutStep;
   cooldown?: WorkoutStep;
   main: WorkoutBlock[];
 }
 
-const SPORT_LABEL: Record<Sport, string> = { run: 'Run', bike: 'Bike', swim: 'Swim' };
+const SPORT_LABEL: Record<Sport, string> = { run: 'Run', bike: 'Bike', swim: 'Swim', gym: 'Gym' };
+const ALL_SPORTS = Object.keys(SPORT_LABEL) as Sport[];
+/** What the sport switch picks: a sport, or a brick (ride straight into a run). */
+type Choice = Sport | 'brick';
 const EASY_ZONES = new Set<Zone>(['recovery', 'easy', 'steady', 'jog', 'walk', 'rest', 'pRecovery', 'pEndurance', 'sEasy', 'sSteady']);
 const isRest = (s: WorkoutStep) => s.zone === 'walk' || s.zone === 'jog' || s.zone === 'rest' || (s.role === 'recover' && !stepValue(s));
 
 /** Suggested warm-up and cool-down per sport (the same as the templates'). */
-function suggestions(sport: Sport, t: OwnTargets) {
+function suggestions(sport: Sport, t: OwnTargets, brick = false): { warmup: WorkoutStep; cooldown: WorkoutStep } {
+  // Bricks warm up on the bike and cool down on the run.
+  if (brick) return { warmup: suggestions('bike', t).warmup, cooldown: suggestions('run', t).cooldown };
   const withWu = templates(sport, t).find((x) => x.warmup)!;
   return { warmup: withWu.warmup!, cooldown: withWu.cooldown! };
 }
@@ -75,13 +87,21 @@ export default function BuildScreen() {
   const saveSession = useAppStore((s) => s.saveSession);
   const connected = useAppStore((s) => s.watch.connected);
   const existing = view?.plan.custom?.find((s) => s.id === id);
-  const t = useMemo(() => (view ? ownTargets(view.plan.profile) : undefined), [view?.plan.profile]);
-  const sports = view ? ownSports(view.plan.profile) : ['run' as Sport];
+  const profile = view?.plan.profile;
+  const t = useMemo(() => (profile ? ownTargets(profile) : undefined), [profile]);
+  const own = view ? ownSports(view.plan.profile) : ['run' as Sport];
+  // A coach can add any sport to any program (a swim for a hybrid athlete); the program's own come first.
+  const coach = useAppStore((s) => !!s.account?.username);
+  const sports = coach ? [...own, ...ALL_SPORTS.filter((x) => !own.includes(x))] : own;
+  // Bricks wherever rides and runs both are (Ironman programs, and any program for a coach).
+  const choices: Choice[] = sports.includes('bike') && sports.includes('run') ? [...sports, 'brick'] : sports;
 
   const [date, setDate] = useState<ISODate>(existing?.date ?? dateParam ?? view?.today ?? '');
-  const [sport, setSport] = useState<Sport>(existing ? sessionSport(existing) : sports[0]);
+  // Hybrid plans: the app plans the runs, so what the athlete adds is mostly gym.
+  const [sport, setSport] = useState<Choice>(existing ? sessionSport(existing) : own.includes('gym') && !view?.plan.profile.own ? 'gym' : own[0]);
   const [draft, setDraft] = useState<Draft | undefined>(existing ? draftFrom(existing.blocks, existing.type, existing.title) : undefined);
   const [picking, setPicking] = useState(false);
+  const [group, setGroup] = useState<GymGroup>('gym');
 
   if (!view || !t) return null;
   const vdot = view.plan.baseVdot;
@@ -92,7 +112,7 @@ export default function BuildScreen() {
 
   const pick = (tpl: Template) => {
     tick();
-    setDraft({ sport: tpl.sport, type: tpl.type, title: tpl.title, main: tpl.main });
+    setDraft({ sport: tpl.sport, type: tpl.type, title: tpl.title, group: tpl.group, main: tpl.main });
   };
 
   const save = () => {
@@ -124,16 +144,41 @@ export default function BuildScreen() {
 
         {!draft ? (
           <>
-            {sports.length > 1 ? (
+            {choices.length > 1 ? (
               <View style={{ marginTop: S.lg }}>
-                <Segmented value={sport} onChange={setSport} options={sports.map((s) => ({ value: s, label: SPORT_LABEL[s] }))} />
+                <Segmented value={sport} onChange={setSport} options={choices.map((s) => ({ value: s, label: s === 'brick' ? 'Brick' : SPORT_LABEL[s] }))} />
               </View>
             ) : null}
             <Txt v="h2" style={{ marginTop: S.xl }}>
               What kind of session?
             </Txt>
+            {sport === 'gym' ? (
+              <View style={{ marginTop: S.md }}>
+                <Segmented value={group} onChange={setGroup} options={GYM_GROUPS} />
+              </View>
+            ) : null}
             <View style={{ gap: S.sm, marginTop: S.md }}>
-              {templates(sport, t).map((tpl) => (
+              {sport === 'gym' ? (
+                <Pressable
+                  onPress={() => {
+                    tick();
+                    setDraft({ sport, type: 'gym', title: `${GYM_GROUPS.find((g) => g.value === group)!.label} session`, group, main: [] });
+                  }}
+                  style={({ pressed }) => [styles.template, pressed && { opacity: 0.7 }]}
+                >
+                  <View style={styles.emptyBadge}>
+                    <Icon name="plus" size={24} color={C.ink} />
+                  </View>
+                  <View style={{ flex: 1, marginLeft: S.md }}>
+                    <Txt v="title">Empty session</Txt>
+                    <Txt v="small">Pick your own exercises from the library</Txt>
+                  </View>
+                  <Icon name="chevron-right" size={22} color={C.ink3} />
+                </Pressable>
+              ) : null}
+              {(sport === 'brick' ? brickTemplates(t) : templates(sport, t))
+                .filter((tpl) => sport !== 'gym' || tpl.group === group)
+                .map((tpl) => (
                 <Pressable key={tpl.key} onPress={() => pick(tpl)} style={({ pressed }) => [styles.template, pressed && { opacity: 0.7 }]}>
                   <TypeBadge type={tpl.type} size={40} />
                   <View style={{ flex: 1, marginLeft: S.md }}>
@@ -142,7 +187,7 @@ export default function BuildScreen() {
                   </View>
                   <Icon name="chevron-right" size={22} color={C.ink3} />
                 </Pressable>
-              ))}
+                ))}
             </View>
           </>
         ) : (
@@ -186,7 +231,8 @@ type Path = [number] | [number, number];
 
 function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draft) => void; t: OwnTargets; vdot: number }) {
   const { sport } = draft;
-  const sug = suggestions(sport, t);
+  const brick = draft.type === 'brick';
+  const sug = suggestions(sport, t, brick);
   const set = (patch: Partial<Draft>) => setDraft({ ...draft, ...patch });
 
   const updateMain = (path: Path, fn: (s: WorkoutStep) => WorkoutStep) =>
@@ -198,24 +244,46 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
       }),
     });
   const removeMain = (i: number) => set({ main: draft.main.filter((_, k) => k !== i) });
-  const S_ = (role: WorkoutStep['role'], zone: Zone, d: StepDuration, label?: string) => ownStep(sport, role, zone, d, t, label);
-
-  const add = (what: 'step' | 'repeat' | 'rest') => {
+  // Gym: the exercise library, opened to add an exercise or swap one.
+  const [library, setLibrary] = useState<{ onPick: (name: string, d: StepDuration) => void }>();
+  const pickExercise = (onPick: (name: string, d: StepDuration) => void) => setLibrary({ onPick });
+  /** Puts an exercise into a round, before the round's rest. */
+  const addToRound = (i: number) =>
+    pickExercise((name, d) =>
+      set({
+        main: draft.main.map((b, k) => {
+          if (k !== i || b.kind !== 'repeat') return b;
+          const at = b.steps[b.steps.length - 1]?.zone === 'rest' ? b.steps.length - 1 : b.steps.length;
+          return { ...b, steps: [...b.steps.slice(0, at), exerciseStep(name, d), ...b.steps.slice(at)] };
+        }),
+      }),
+    );
+  const add = (what: 'step' | 'repeat' | 'rest', sp: Sport = sport) => {
     tick();
+    const S_ = (role: WorkoutStep['role'], zone: Zone, d: StepDuration, label?: string) => ownStep(sp, role, zone, d, t, label);
     const km = (k: number): StepDuration => ({ kind: 'distance', meters: k * 1000 });
     const m = (x: number): StepDuration => ({ kind: 'distance', meters: x });
     const sec = (x: number): StepDuration => ({ kind: 'time', seconds: x });
     let b: WorkoutBlock;
-    if (what === 'step') b = sport === 'run' ? S_('run', 'easy', km(1)) : sport === 'bike' ? S_('run', 'pEndurance', sec(600)) : S_('run', 'sSteady', m(200));
-    else if (what === 'rest') b = sport === 'run' ? S_('recover', 'walk', sec(90), 'Walking rest') : sport === 'bike' ? S_('recover', 'pRecovery', sec(120), 'Easy spin') : S_('recover', 'rest', sec(30));
+    if (sport === 'gym') {
+      const rest = S_('recover', 'rest', sec(90));
+      if (what === 'rest') set({ main: [...draft.main, rest] });
+      // An exercise on its own, or as sets: 3 × the exercise with a rest after each.
+      else pickExercise((name, d) => set({ main: [...draft.main, what === 'step' ? exerciseStep(name, d) : { kind: 'repeat', count: 3, steps: [exerciseStep(name, d), rest] }] }));
+      return;
+    }
+    if (what === 'step') b = sp === 'run' ? S_('run', 'easy', km(1)) : sp === 'bike' ? S_('run', 'pEndurance', sec(600)) : S_('run', 'sSteady', m(200));
+    else if (what === 'rest') b = sp === 'run' ? S_('recover', 'walk', sec(90), 'Walking rest') : sp === 'bike' ? S_('recover', 'pRecovery', sec(120), 'Easy spin') : S_('recover', 'rest', sec(30));
+    // A brick's repeat is a ride straight into a run.
+    else if (brick) b = { kind: 'repeat', count: 3, steps: [S_('work', 'pTempo', km(10), 'Ride'), ownStep('run', 'work', 'marathon', km(2), t, 'Run')] };
     else
       b = {
         kind: 'repeat',
         count: 4,
         steps:
-          sport === 'run'
+          sp === 'run'
             ? [S_('work', 'interval', m(400), 'Interval'), S_('recover', 'walk', sec(60), 'Walking rest')]
-            : sport === 'bike'
+            : sp === 'bike'
               ? [S_('work', 'pThreshold', sec(300), 'Threshold'), S_('recover', 'pRecovery', sec(120), 'Easy spin')]
               : [S_('work', 'sCss', m(100), 'CSS'), S_('recover', 'rest', sec(20))],
       };
@@ -224,6 +292,17 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
 
   return (
     <View style={{ marginTop: S.lg }}>
+      {library ? (
+        <ExercisePicker
+          group={draft.group ?? 'gym'}
+          onClose={() => setLibrary(undefined)}
+          onPick={(name, d) => {
+            tick();
+            library.onPick(name, d);
+            setLibrary(undefined);
+          }}
+        />
+      ) : null}
       <TextInput
         value={draft.title}
         onChangeText={(title) => set({ title })}
@@ -236,20 +315,29 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
 
       <View style={{ gap: S.md, marginTop: S.lg }}>
         {draft.warmup ? (
-          <StepCard step={draft.warmup} sport={sport} t={t} vdot={vdot} onChange={(s) => set({ warmup: s })} onRemove={() => set({ warmup: undefined })} />
+          <StepCard step={draft.warmup} sport={draft.warmup.sport ?? sport} t={t} vdot={vdot} onChange={(s) => set({ warmup: s })} onRemove={() => set({ warmup: undefined })} />
         ) : (
-          <Suggestion label="Suggested warm-up" step={sug.warmup} sport={sport} onUse={() => set({ warmup: sug.warmup })} />
+          <Suggestion label="Suggested warm-up" step={sug.warmup} sport={sug.warmup.sport ?? sport} onUse={() => set({ warmup: sug.warmup })} />
         )}
 
         {draft.main.map((b, i) =>
           b.kind === 'step' ? (
-            <StepCard key={i} step={b} sport={sport} t={t} vdot={vdot} onChange={(s) => updateMain([i], () => s)} onRemove={() => removeMain(i)} />
+            <StepCard
+              key={i}
+              step={b}
+              sport={b.sport ?? sport}
+              t={t}
+              vdot={vdot}
+              onChange={(s) => updateMain([i], () => s)}
+              onRemove={() => removeMain(i)}
+              onSwap={() => pickExercise((name, d) => updateMain([i], (s) => swapExercise(s, name, d)))}
+            />
           ) : (
             <Card key={i} style={styles.repeat}>
               <View style={styles.repeatHead}>
                 <Icon name="repeat" size={20} color={C.ink} />
                 <Txt v="title" style={{ flex: 1 }}>
-                  Repeat
+                  {sport !== 'gym' ? 'Repeat' : b.steps.filter((s) => s.zone !== 'rest').length > 1 ? 'Rounds' : 'Sets'}
                 </Txt>
                 <Stepper
                   text={`${b.count} ×`}
@@ -259,22 +347,52 @@ function Editor({ draft, setDraft, t, vdot }: { draft: Draft; setDraft: (d: Draf
                 <RemoveButton onPress={() => removeMain(i)} />
               </View>
               {b.steps.map((s, j) => (
-                <StepCard key={j} step={s} sport={sport} t={t} vdot={vdot} nested onChange={(n) => updateMain([i, j], () => n)} />
+                <StepCard
+                  key={j}
+                  step={s}
+                  sport={s.sport ?? sport}
+                  t={t}
+                  vdot={vdot}
+                  nested
+                  onChange={(n) => updateMain([i, j], () => n)}
+                  onSwap={() => pickExercise((name, d) => updateMain([i, j], (x) => swapExercise(x, name, d)))}
+                  onRemove={
+                    sport === 'gym' && b.steps.length > 1
+                      ? () => set({ main: draft.main.map((x, k) => (k === i && x.kind === 'repeat' ? { ...x, steps: x.steps.filter((_, m) => m !== j) } : x)) })
+                      : undefined
+                  }
+                />
               ))}
+              {sport === 'gym' ? (
+                <Pressable onPress={() => addToRound(i)} style={styles.roundAdd} accessibilityRole="button" accessibilityLabel="Add an exercise to this round">
+                  <Icon name="plus" size={16} color={C.ink2} />
+                  <Text style={styles.roundAddText}>Add exercise</Text>
+                </Pressable>
+              ) : null}
             </Card>
           ),
         )}
 
         <View style={styles.addRow}>
-          <AddButton icon="plus" label="Step" onPress={() => add('step')} />
-          <AddButton icon="repeat" label="Repeat" onPress={() => add('repeat')} />
-          <AddButton icon="pause" label="Rest" onPress={() => add('rest')} />
+          {brick ? (
+            <>
+              <AddButton icon="bike" label="Ride" onPress={() => add('step', 'bike')} />
+              <AddButton icon="run" label="Run" onPress={() => add('step', 'run')} />
+              <AddButton icon="repeat" label="Repeat" onPress={() => add('repeat')} />
+            </>
+          ) : (
+            <>
+              <AddButton icon="plus" label={sport === 'gym' ? 'Exercise' : 'Step'} onPress={() => add('step')} />
+              <AddButton icon="repeat" label={sport === 'gym' ? 'Sets' : 'Repeat'} onPress={() => add('repeat')} />
+              <AddButton icon="pause" label="Rest" onPress={() => add('rest')} />
+            </>
+          )}
         </View>
 
         {draft.cooldown ? (
-          <StepCard step={draft.cooldown} sport={sport} t={t} vdot={vdot} onChange={(s) => set({ cooldown: s })} onRemove={() => set({ cooldown: undefined })} />
+          <StepCard step={draft.cooldown} sport={draft.cooldown.sport ?? sport} t={t} vdot={vdot} onChange={(s) => set({ cooldown: s })} onRemove={() => set({ cooldown: undefined })} />
         ) : (
-          <Suggestion label="Suggested cool-down" step={sug.cooldown} sport={sport} onUse={() => set({ cooldown: sug.cooldown })} />
+          <Suggestion label="Suggested cool-down" step={sug.cooldown} sport={sug.cooldown.sport ?? sport} onUse={() => set({ cooldown: sug.cooldown })} />
         )}
       </View>
     </View>
@@ -297,7 +415,7 @@ function Suggestion({ label, step, sport, onUse }: { label: string; step: Workou
       <View style={{ flex: 1 }}>
         <Txt v="small">{label}</Txt>
         <Txt v="title">
-          {durationLabel(step.duration, sport)} {v ? `at ${targetText(sport, v)}` : ZONE_LABEL[step.zone].toLowerCase()}
+          {durationLabel(step.duration, sport)} {v ? `at ${targetText(sport, v)}` : sport === 'gym' ? step.label.toLowerCase() : ZONE_LABEL[step.zone].toLowerCase()}
         </Txt>
       </View>
       <Text style={styles.use}>Use</Text>
@@ -313,6 +431,7 @@ function StepCard({
   vdot,
   onChange,
   onRemove,
+  onSwap,
   nested,
 }: {
   step: WorkoutStep;
@@ -321,8 +440,11 @@ function StepCard({
   vdot: number;
   onChange: (s: WorkoutStep) => void;
   onRemove?: () => void;
+  /** Gym: replace the exercise with one from the library. */
+  onSwap?: () => void;
   nested?: boolean;
 }) {
+  if (sport === 'gym') return <GymStepCard step={step} onChange={onChange} onRemove={onRemove} onSwap={onSwap} nested={nested} />;
   const rest = isRest(step);
   const named = rest ? [] : namedTargets(sport, t);
   const value = stepValue(step);
@@ -432,6 +554,172 @@ function StepCard({
   );
 }
 
+const GYM_UNIT: Record<StepDuration['kind'], string> = { reps: 'reps', time: 'min', distance: 'm' };
+/** Tapping the unit cycles reps → minutes → metres. */
+const GYM_NEXT: Record<StepDuration['kind'], StepDuration> = {
+  reps: { kind: 'time', seconds: 60 },
+  time: { kind: 'distance', meters: 500 },
+  distance: { kind: 'reps', reps: 10 },
+};
+
+/** Gym: an exercise (its name, reps, minutes or metres, and an optional weight), or a rest on a timer. */
+function GymStepCard({
+  step,
+  onChange,
+  onRemove,
+  onSwap,
+  nested,
+}: {
+  step: WorkoutStep;
+  onChange: (s: WorkoutStep) => void;
+  onRemove?: () => void;
+  onSwap?: () => void;
+  nested?: boolean;
+}) {
+  const rest = step.zone === 'rest';
+  const loaded = !rest && step.role !== 'warmup' && step.role !== 'cooldown';
+  const d = step.duration;
+  return (
+    <View style={[styles.step, nested && styles.stepNested]}>
+      <View style={styles.stepHead}>
+        {rest ? (
+          <Txt v="title" style={{ flex: 1 }}>
+            Rest
+          </Txt>
+        ) : (
+          <TextInput
+            value={step.label}
+            onChangeText={(label) => onChange({ ...step, label })}
+            placeholder="Exercise"
+            placeholderTextColor={C.faint}
+            style={styles.nameInput}
+            accessibilityLabel="Exercise name"
+          />
+        )}
+        {loaded && onSwap ? (
+          <Pressable onPress={onSwap} hitSlop={10} accessibilityRole="button" accessibilityLabel="Pick from the exercise library" style={{ marginLeft: S.sm }}>
+            <Icon name="format-list-bulleted" size={20} color={C.ink2} />
+          </Pressable>
+        ) : null}
+        {onRemove ? <RemoveButton onPress={onRemove} /> : null}
+      </View>
+      <View style={styles.durRow}>
+        <Stepper text={undefined} onMinus={() => onChange({ ...step, duration: bump(d, 'gym', -1) })} onPlus={() => onChange({ ...step, duration: bump(d, 'gym', 1) })}>
+          <TextInput
+            key={durationValue(d, 'gym')}
+            defaultValue={durationValue(d, 'gym')}
+            onEndEditing={(e) => {
+              const next = parseDurationText(e.nativeEvent.text, d.kind, 'gym');
+              if (next) onChange({ ...step, duration: next });
+            }}
+            keyboardType="numbers-and-punctuation"
+            style={styles.durInput}
+            accessibilityLabel={`${step.label} ${GYM_UNIT[d.kind]}`}
+          />
+        </Stepper>
+        {rest ? (
+          <Text style={styles.unit}>min</Text>
+        ) : (
+          <Pressable
+            onPress={() => {
+              tick();
+              onChange({ ...step, duration: GYM_NEXT[d.kind] });
+            }}
+            style={styles.unitChip}
+            accessibilityRole="button"
+            accessibilityLabel="Switch between reps, minutes and metres"
+          >
+            <Text style={styles.unitText}>{GYM_UNIT[d.kind]}</Text>
+            <Icon name="swap-horizontal" size={14} color={C.ink2} />
+          </Pressable>
+        )}
+      </View>
+      {loaded ? (
+        <View style={styles.ownRow}>
+          <Txt v="small">Weight</Txt>
+          <TextInput
+            key={String(step.weightKg)}
+            defaultValue={step.weightKg ? String(step.weightKg) : ''}
+            placeholder="Optional"
+            placeholderTextColor={C.faint}
+            onEndEditing={(e) => {
+              const { weightKg: _w, ...unloaded } = step;
+              const v = Number(e.nativeEvent.text.trim().replace(',', '.'));
+              onChange(v > 0 && v < 1000 ? { ...unloaded, weightKg: Math.round(v * 10) / 10 } : unloaded);
+            }}
+            keyboardType="decimal-pad"
+            style={styles.ownInput}
+            accessibilityLabel={`${step.label} weight`}
+          />
+          <Txt v="small">kg</Txt>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Another exercise in a step's place: its reps, time or distance stay when the unit is the same. */
+const swapExercise = (s: WorkoutStep, name: string, d: StepDuration): WorkoutStep => ({
+  ...exerciseStep(name, d.kind === s.duration.kind ? s.duration : d),
+  role: s.role,
+});
+
+/** The exercise library (Gym, Hyrox, CrossFit), searchable; a name it doesn't have becomes the athlete's own exercise. */
+function ExercisePicker({ group: initial, onPick, onClose }: { group: GymGroup; onPick: (name: string, d: StepDuration) => void; onClose: () => void }) {
+  const [group, setGroup] = useState(initial);
+  const [query, setQuery] = useState('');
+  const { height } = useWindowDimensions();
+  const q = query.trim().toLowerCase();
+  // Searching looks in every list; the same exercise in two lists shows once.
+  const found = q ? EXERCISES.filter((x, i) => x.name.toLowerCase().includes(q) && EXERCISES.findIndex((y) => y.name === x.name) === i) : EXERCISES.filter((x) => x.group === group);
+  const own = q && !EXERCISES.some((x) => x.name.toLowerCase() === q);
+  return (
+    <Sheet open onClose={onClose} title="Add exercise">
+      <View style={styles.search}>
+        <Icon name="magnify" size={20} color={C.ink2} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search exercises"
+          placeholderTextColor={C.ink3}
+          style={styles.searchInput}
+          autoCorrect={false}
+          accessibilityLabel="Search exercises"
+        />
+      </View>
+      {q ? null : (
+        <View style={{ marginTop: S.md }}>
+          <Segmented value={group} onChange={setGroup} options={GYM_GROUPS} />
+        </View>
+      )}
+      <ScrollView style={{ height: Math.min(height * 0.5, 480), marginTop: S.md }} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        {own ? (
+          <Pressable onPress={() => onPick(query.trim(), { kind: 'reps', reps: 10 })} style={styles.exRow} accessibilityRole="button">
+            <Icon name="plus-circle-outline" size={20} color={C.ink} />
+            <Txt v="title" style={{ flex: 1 }}>
+              Add “{query.trim()}”
+            </Txt>
+            <Txt v="small">Your own</Txt>
+          </Pressable>
+        ) : null}
+        {found.map((x, i) => (
+          <View key={`${x.group}-${x.name}`}>
+            {!q && x.section !== found[i - 1]?.section ? (
+              <Text style={styles.exSection}>{x.section}</Text>
+            ) : null}
+            <Pressable onPress={() => onPick(x.name, x.duration)} style={({ pressed }) => [styles.exRow, pressed && { opacity: 0.6 }]} accessibilityRole="button">
+              <Txt v="title" style={{ flex: 1 }}>
+                {x.name}
+              </Txt>
+              <Txt v="small">{q ? x.section : durationText(x.duration, 'gym')}</Txt>
+            </Pressable>
+          </View>
+        ))}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
 function Stepper({ text, onMinus, onPlus, children }: { text?: string; onMinus: () => void; onPlus: () => void; children?: ReactNode }) {
   const press = (fn: () => void) => () => {
     tick();
@@ -478,19 +766,21 @@ function AddButton({ icon, label, onPress }: { icon: IconName; label: string; on
 // ---------------------------------------------------------------------------
 // Durations: steppers, and typed values
 
-/** The number shown in the field: km (runs, rides), m (swims), or minutes. */
+/** The number shown in the field: km (runs, rides), m (swims, gym), reps, or minutes. */
 function durationValue(d: StepDuration, sport: Sport): string {
+  if (d.kind === 'reps') return String(d.reps);
   if (d.kind === 'time') return d.seconds % 60 ? `${Math.floor(d.seconds / 60)}:${String(d.seconds % 60).padStart(2, '0')}` : String(d.seconds / 60);
-  return sport === 'swim' ? String(d.meters) : String(Math.round(d.meters / 10) / 100);
+  return sport === 'swim' || sport === 'gym' ? String(d.meters) : String(Math.round(d.meters / 10) / 100);
 }
 
 function durationLabel(d: StepDuration, sport: Sport): string {
-  return `${durationValue(d, sport)} ${d.kind === 'time' ? 'min' : sport === 'swim' ? 'm' : 'km'}`;
+  return `${durationValue(d, sport)} ${d.kind === 'reps' ? 'reps' : d.kind === 'time' ? 'min' : sport === 'swim' || sport === 'gym' ? 'm' : 'km'}`;
 }
 
-/** "12" or "1:30" minutes; km for runs and rides ("0.8"), metres for swims. */
+/** "12" or "1:30" minutes; km for runs and rides ("0.8"), metres for swims and gym; whole reps. */
 function parseDurationText(text: string, kind: StepDuration['kind'], sport: Sport): StepDuration | undefined {
   const tx = text.trim().replace(',', '.');
+  if (kind === 'reps') return /^\d+$/.test(tx) && Number(tx) >= 1 ? { kind: 'reps', reps: Number(tx) } : undefined;
   if (kind === 'time') {
     const ms = tx.match(/^(\d+)[:.](\d{1,2})$/);
     const seconds = ms ? Number(ms[1]) * 60 + Number(ms[2]) : /^\d+$/.test(tx) ? Number(tx) * 60 : NaN;
@@ -498,17 +788,22 @@ function parseDurationText(text: string, kind: StepDuration['kind'], sport: Spor
   }
   const v = parseKmInput(tx);
   if (!v) return undefined;
-  return { kind: 'distance', meters: Math.round(sport === 'swim' ? v : v * 1000) };
+  return { kind: 'distance', meters: Math.round(sport === 'swim' || sport === 'gym' ? v : v * 1000) };
 }
 
 /** One tap on − or +: finer steps for short steps. */
 function bump(d: StepDuration, sport: Sport, dir: 1 | -1): StepDuration {
+  if (d.kind === 'reps') {
+    const ref = dir > 0 ? d.reps : d.reps - 1;
+    return { kind: 'reps', reps: Math.max(1, d.reps + dir * (ref < 10 ? 1 : ref < 50 ? 5 : 10)) };
+  }
   if (d.kind === 'time') {
     const ref = dir > 0 ? d.seconds : d.seconds - 1;
     const step = ref < 120 ? 15 : ref < 1200 ? 60 : 300;
     return { kind: 'time', seconds: Math.max(15, d.seconds + dir * step) };
   }
   const ref = dir > 0 ? d.meters : d.meters - 1;
+  if (sport === 'gym') return { kind: 'distance', meters: Math.max(10, d.meters + dir * (ref < 100 ? 10 : ref < 1000 ? 50 : 100)) };
   const step = sport === 'swim' ? (ref < 400 ? 25 : 100) : sport === 'bike' ? (ref < 10_000 ? 1000 : 5000) : ref < 1000 ? 100 : ref < 5000 ? 500 : 1000;
   return { kind: 'distance', meters: Math.max(sport === 'swim' ? 25 : 100, d.meters + dir * step) };
 }
@@ -522,6 +817,7 @@ const styles = themed(() =>
     dateRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm, backgroundColor: C.card, borderRadius: R.tile, padding: S.md },
     template: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.card, borderRadius: R.tile, padding: S.md },
     titleInput: { fontFamily: F.display, fontSize: 32, color: C.ink, paddingVertical: 4 },
+    nameInput: { flex: 1, fontFamily: F.bold, fontSize: 18, color: C.ink, paddingVertical: 2 },
     suggestion: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -542,7 +838,7 @@ const styles = themed(() =>
     stepText: { fontFamily: F.bold, fontSize: 16, color: C.ink, minWidth: 36, textAlign: 'center' },
     durInput: { fontFamily: F.bold, fontSize: 20, color: C.ink, width: 76, textAlign: 'center', paddingVertical: 4 },
     unit: { fontFamily: F.medium, fontSize: 15, color: C.ink2 },
-    unitChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 30, borderRadius: R.pill, backgroundColor: C.fill },
+    unitChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, height: 30, borderRadius: R.pill, borderWidth: 1, borderColor: C.line, backgroundColor: C.card },
     unitText: { fontFamily: F.semibold, fontSize: 14, color: C.ink },
     chips: { gap: S.sm },
     chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: R.tile, borderWidth: 1, borderColor: C.line, backgroundColor: C.card },
@@ -557,6 +853,13 @@ const styles = themed(() =>
     addRow: { flexDirection: 'row', gap: S.sm },
     addBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, height: 44, borderRadius: R.tile, backgroundColor: C.fill },
     addText: { fontFamily: F.semibold, fontSize: 15, color: C.ink },
+    emptyBadge: { width: 40, height: 40, borderRadius: 13, borderWidth: 1.5, borderStyle: 'dashed', borderColor: C.ink3, alignItems: 'center', justifyContent: 'center' },
+    roundAdd: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', marginTop: S.sm, paddingVertical: 6 },
+    roundAddText: { fontFamily: F.semibold, fontSize: 14, color: C.ink2 },
+    search: { flexDirection: 'row', alignItems: 'center', gap: S.sm, backgroundColor: C.card, borderRadius: R.pill, paddingHorizontal: S.lg, height: 46 },
+    searchInput: { flex: 1, fontFamily: F.semibold, fontSize: 16, color: C.ink, height: 46, ...({ outlineStyle: 'none' } as object) },
+    exSection: { fontFamily: F.bold, fontSize: 15, color: C.ink2, marginTop: S.lg, marginBottom: 2 },
+    exRow: { flexDirection: 'row', alignItems: 'center', gap: S.sm, paddingVertical: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line },
     footer: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: S.lg, backgroundColor: C.page, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line },
   }),
 );

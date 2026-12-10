@@ -4,6 +4,7 @@ import type { FetchFn } from '../garmin/oauth.js';
 import type { CorosLink, PendingAuth, Store } from '../store.js';
 import type { CompletedActivity, PlannedWorkout } from '../types.js';
 import { McpAuthError, McpClient } from './mcp.js';
+import { firstUrl, fromFit } from './fit.js';
 import { corosDate, lapsFromCoros, parseSportRecords, toCorosCourse } from './mapper.js';
 import { corosAuthorizeUrl, corosClient, corosExchangeCode, corosRefresh } from './oauth.js';
 
@@ -113,6 +114,19 @@ export class CorosService {
       : {};
   }
 
+  /** Per-point data from the activity's FIT file (heart rate, elevation, GPS), or nothing if COROS has none. */
+  private async fitData(mcp: McpClient, labelId: string, sportType: number) {
+    try {
+      const url = firstUrl(await mcp.callTool('queryActivityFitFileDownloadUrls', { labelId, sportType }));
+      if (!url) return undefined;
+      // COROS storage: the link itself is the permission, no token.
+      const res = await this.fetchFn(url);
+      return res.ok ? fromFit(new Uint8Array(await res.arrayBuffer())) : undefined;
+    } catch {
+      return undefined; // charts are optional
+    }
+  }
+
   /** Polls COROS for runs since a date, stores new ones (with laps) and returns all stored runs. `utcOffsetMin`: the athlete's time zone. */
   async activities(appUserId: string, since: string, utcOffsetMin = 0): Promise<CompletedActivity[]> {
     const bucket = `coros:${appUserId}`;
@@ -120,14 +134,21 @@ export class CorosService {
     await this.withMcp(appUserId, async (mcp) => {
       const text = await mcp.callTool('querySportRecords', { startDate: corosDate(from), limit: 50 });
       for (const { labelId, sportType, activity: act } of parseSportRecords(text, utcOffsetMin)) {
-        if (await this.store.hasActivity(bucket, act.id)) continue;
-        try {
-          const laps = lapsFromCoros(await mcp.callTool('queryActivityLapData', { labelId, sportType }));
-          if (laps) act.laps = laps;
-        } catch {
-          // laps are optional
+        // Stored before the FIT download existed, or when it failed: try for the charts again.
+        // ponytail: retried on every sync while the record is in the window; COROS allows 50 FIT files a day.
+        const stored = await this.store.getActivity(bucket, act.id);
+        if (stored?.series) continue;
+        if (!stored) {
+          try {
+            const laps = lapsFromCoros(await mcp.callTool('queryActivityLapData', { labelId, sportType }));
+            if (laps) act.laps = laps;
+          } catch {
+            // laps are optional
+          }
         }
-        await this.store.upsertActivity(bucket, act);
+        const fit = await this.fitData(mcp, labelId, sportType);
+        if (stored && !fit) continue;
+        await this.store.upsertActivity(bucket, { ...(stored ?? act), ...fit });
       }
     });
     return this.store.listActivities(bucket, since);

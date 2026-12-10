@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { TabHeader } from '@/components/TabHeader';
 import { Card, Divider, Pill, Section, Segmented, Txt } from '@/components/ui';
 import {
   EQUIVALENT_DISTANCES,
+  MAX_REPS_FOR_1RM,
   equivalents,
+  oneRepMax,
+  repsAtShare,
   formatClock,
   formatPace,
   parseKmInput,
@@ -17,10 +20,11 @@ import {
   timeAt,
   trainingPaces,
 } from '@/engine';
+import { useAppStore } from '@/store/appStore';
 import { C, F, R, S, themed } from '@/theme';
 import { useScheme } from '@/theme/scheme';
 
-type Mode = 'pace' | 'time' | 'equivalent';
+type Mode = 'pace' | 'time' | 'equivalent' | 'lift';
 
 const noOutline = Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : {};
 
@@ -42,9 +46,11 @@ export default function CalculatorScreen() {
   // Redraw with the new colours when the scheme changes.
   useScheme();
   const [mode, setMode] = useState<Mode>('pace');
+  // Hybrid plans lift as well as run: they get a one-rep max calculator too.
+  const hybrid = useAppStore((s) => s.plan?.profile.program === 'hybrid');
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <TabHeader title="Calculator" subtitle="Pace, time and race equivalents" />
+      <TabHeader title="Calculator" subtitle={hybrid ? 'Pace, time, race equivalents and 1RM' : 'Pace, time and race equivalents'} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Segmented
           value={mode}
@@ -53,9 +59,10 @@ export default function CalculatorScreen() {
             { value: 'pace', label: 'Pace' },
             { value: 'time', label: 'Time' },
             { value: 'equivalent', label: 'Equivalent' },
+            ...(hybrid ? [{ value: 'lift' as const, label: '1RM' }] : []),
           ]}
         />
-        {mode === 'pace' ? <PaceCalc /> : mode === 'time' ? <TimeCalc /> : <EquivalentCalc />}
+        {mode === 'pace' ? <PaceCalc /> : mode === 'time' ? <TimeCalc /> : mode === 'lift' && hybrid ? <OneRepMaxCalc /> : <EquivalentCalc />}
       </ScrollView>
     </SafeAreaView>
   );
@@ -76,7 +83,13 @@ function DistancePicker({
   const [custom, setCustom] = useState(value.key === 'other' && value.m ? String(value.m / 1000) : '');
   return (
     <View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: S.sm }}>
+      {/* Scrolls to the card's edges instead of clipping at its padding. */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ gap: S.sm, paddingHorizontal: S.xl }}
+        style={{ marginHorizontal: -S.xl }}
+      >
         {options.map((o) => (
           <Pill key={o.key} label={o.label} selected={value.key === o.key} onPress={() => onChange({ key: o.key, m: o.m })} />
         ))}
@@ -224,7 +237,7 @@ function TimeCalc() {
   const [text, setText] = useState('4:30');
   const p = parsePace(text);
   const total = dist.m && p ? timeAt(dist.m, p) : undefined;
-  const list = useMemo(() => (dist.m && p ? splits(dist.m, p, dist.m <= 10000 ? 1000 : 5000) : []), [dist.m, p]);
+  const list = dist.m && p ? splits(dist.m, p, dist.m <= 10000 ? 1000 : 5000) : [];
   return (
     <>
       <Section title="Your run">
@@ -329,6 +342,91 @@ function EquivalentCalc() {
         </>
       ) : null}
     </>
+  );
+}
+
+/** "72,5" or "72.5" → 72.5; empty, zero or not a number → undefined. */
+const positive = (t: string) => {
+  const n = Number(t.replace(',', '.'));
+  return t.trim() && Number.isFinite(n) && n > 0 ? n : undefined;
+};
+const kgLabel = (kg: number) => `${Number(kg.toFixed(1))} kg`;
+const SHARES = [1, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6, 0.55, 0.5];
+
+/** One-rep max from a set (Epley), and the weight and reps at shares of it. */
+function OneRepMaxCalc() {
+  const [kgInput, setKg] = useState('50');
+  const [repsInput, setReps] = useState('5');
+  const kg = positive(kgInput);
+  const reps = positive(repsInput);
+  const max = kg && reps ? oneRepMax(kg, Math.round(reps)) : undefined;
+  return (
+    <>
+      <Section title="Your set">
+        <Card>
+          <NumberField label="Weight" value={kgInput} onChange={setKg} unit="kg" decimal />
+          <View style={{ marginVertical: S.lg }}><Divider /></View>
+          <NumberField label="Reps" value={repsInput} onChange={setReps} unit="reps" />
+        </Card>
+      </Section>
+      {max && kg && reps ? (
+        <Section title="One-rep max">
+          <Result big={String(Math.round(max))} unit="kg" caption={`Estimated from ${Math.round(reps)} × ${kgLabel(kg)}`} />
+          <Card pad={false} style={{ marginTop: S.md }}>
+            <View style={[styles.row, { paddingBottom: S.sm }]}>
+              <Txt v="caption" style={{ flex: 1 }}>
+                Share of 1RM
+              </Txt>
+              <Txt v="caption" style={styles.colTime}>
+                Weight
+              </Txt>
+              <Txt v="caption" style={styles.colPace}>
+                Reps
+              </Txt>
+            </View>
+            {SHARES.map((p) => (
+              <View key={p}>
+                <Divider inset={S.xl} />
+                <View style={styles.row}>
+                  <Txt v="bodyReg" style={{ flex: 1 }}>
+                    {Math.round(p * 100)} %
+                  </Txt>
+                  <Text style={[styles.colTime, styles.eqTime]}>{kgLabel(max * p)}</Text>
+                  <Text style={[styles.colPace, styles.eqPace]}>{repsAtShare(p)}</Text>
+                </View>
+              </View>
+            ))}
+          </Card>
+          <Txt v="small" style={{ marginTop: S.sm }}>
+            {reps > MAX_REPS_FOR_1RM
+              ? `Sets of more than ${MAX_REPS_FOR_1RM} reps say little about a max, so treat this as rough. A heavier set of 3 to 8 reps gives a better estimate.`
+              : 'Epley formula: weight × (1 + reps ÷ 30). Most reliable from sets of 2 to 10 reps. The same estimate tracks your lifts under Your progress.'}
+          </Txt>
+        </Section>
+      ) : null}
+    </>
+  );
+}
+
+function NumberField({ label, value, onChange, unit, decimal }: { label: string; value: string; onChange: (t: string) => void; unit: string; decimal?: boolean }) {
+  return (
+    <View style={styles.field}>
+      <View style={{ flex: 1 }}>
+        <Txt v="title">{label}</Txt>
+        {value.trim() && !positive(value) ? <Text style={styles.bad}>Couldn{'’'}t read that</Text> : null}
+      </View>
+      <View style={styles.inputWrap}>
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          onChangeText={onChange}
+          keyboardType={decimal ? 'decimal-pad' : 'number-pad'}
+          selectTextOnFocus
+          style={styles.input}
+        />
+        <Text style={styles.unit}>{unit}</Text>
+      </View>
+    </View>
   );
 }
 

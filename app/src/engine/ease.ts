@@ -22,7 +22,7 @@ const sportOf = (s: WorkoutStep): Sport => s.sport ?? 'run';
 const SKIP_ZONES = new Set(['rest', 'walk', 'sDrill']);
 
 export function canEase(w: PlannedWorkout, today: ISODate): boolean {
-  return w.type !== 'race' && w.date >= today;
+  return w.type !== 'race' && w.type !== 'gym' && w.date >= today;
 }
 
 /** Fewer reps: 6 → 4, 8 → 6, 5 → 4, 3 → 2. */
@@ -71,7 +71,7 @@ function swapText(text: string, pairs: [string, string][]): string {
 }
 
 function sportKmOfBlocks(blocks: WorkoutBlock[]): Record<Sport, number> {
-  const out: Record<Sport, number> = { run: 0, bike: 0, swim: 0 };
+  const out: Record<Sport, number> = { run: 0, bike: 0, swim: 0, gym: 0 };
   for (const b of blocks) {
     const steps = b.kind === 'step' ? [b] : b.steps;
     const n = b.kind === 'step' ? 1 : b.count;
@@ -122,7 +122,13 @@ export function easeWorkout(w: PlannedWorkout, estimate: (blocks: WorkoutBlock[]
     if (count < b.count) {
       text.push([`${b.count} × `, `${count} × `]);
       if (rep.role === 'work') {
-        notes.push(`${count} × ${rep.duration.kind === 'distance' ? formatMeters(rep.duration.meters) : 'reps'} instead of ${b.count}`);
+        // A round of several reps (1 km off + 1 km on) is counted in rounds.
+        const rounds = b.steps.filter((s) => s.role === 'work').length > 1;
+        notes.push(
+          rounds
+            ? `${count} rounds instead of ${b.count}`
+            : `${count} × ${rep.duration.kind === 'distance' ? formatMeters(rep.duration.meters) : 'reps'} instead of ${b.count}`,
+        );
       }
       return { ...b, count, steps: b.steps.map(retarget) };
     }

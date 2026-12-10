@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { Button, Card, Divider, Section, Segmented, Txt, tick } from '@/components/ui';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Button, Card, Divider, Icon, Section, Segmented, Txt, tick } from '@/components/ui';
 import {
   LEVEL_LABEL,
   RACE_LABEL,
@@ -25,13 +25,14 @@ import {
   usesHeartRate,
   MIN_MAX_HR,
   MAX_MAX_HR,
+  ownSports,
 } from '@/engine';
 import type { Zone } from '@/engine';
 import { clearWatchCalendar, getWatchClient, syncWatch, useSyncStore } from '@/services/sync';
-import { deleteAccountAndData, ensureAccount, refreshAccount } from '@/services/account';
+import { deleteAccountAndData, logOut, refreshAccount, updateCoach, updateEmail, updatePassword } from '@/services/account';
 import { PROVIDER_LABEL } from '@/services/watch/types';
 import { useAppStore } from '@/store/appStore';
-import { C, F, R, S, themed } from '@/theme';
+import { C, F, R, S, SPORT_NAME, themed } from '@/theme';
 import { useScheme } from '@/theme/scheme';
 
 // Web only: hide the browser focus ring (iOS has none).
@@ -55,6 +56,137 @@ function Row({ label, value, last }: { label: string; value: string; last?: bool
   );
 }
 
+/** Change email or password: both need the current password. */
+function AccountForm({ kind, onDone }: { kind: 'email' | 'password'; onDone: (message: string) => void }) {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const email = kind === 'email';
+  const mismatch = !email && !!repeat && repeat !== next;
+  const ready = !!current && (email ? next.trim().includes('@') : next.length >= 8 && repeat === next);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      if (email) await updateEmail(next.trim(), current);
+      else await updatePassword(current, next);
+      tick();
+      onDone(email ? 'Email changed.' : 'Password changed. Other phones were logged out.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  const field = (value: string, set: (v: string) => void, label: string, secret: boolean, isNew = false) => (
+    <TextInput
+      value={value}
+      onChangeText={set}
+      placeholder={label}
+      placeholderTextColor={C.ink3}
+      style={styles.input}
+      secureTextEntry={secret}
+      autoCapitalize="none"
+      autoCorrect={false}
+      {...(secret
+        ? { autoComplete: isNew ? 'new-password' : 'current-password', textContentType: isNew ? 'newPassword' : 'password' }
+        : { autoComplete: 'email', keyboardType: 'email-address', textContentType: 'emailAddress' })}
+      accessibilityLabel={label}
+    />
+  );
+
+  return (
+    <View style={{ marginTop: S.md }}>
+      {email ? field(next, setNext, 'New email', false) : null}
+      {field(current, setCurrent, 'Current password', true)}
+      {email ? null : (
+        <>
+          {field(next, setNext, 'New password (at least 8 characters)', true, true)}
+          {field(repeat, setRepeat, 'Repeat new password', true, true)}
+        </>
+      )}
+      {error || mismatch ? (
+        <Txt v="small" color={C.danger} style={{ marginTop: S.sm }}>
+          {error ?? 'The new passwords are not the same.'}
+        </Txt>
+      ) : null}
+      <Button title={email ? 'Save email' : 'Save password'} onPress={submit} loading={busy} disabled={!ready} style={{ marginTop: S.md }} />
+    </View>
+  );
+}
+
+/** An athlete's coach, added by username (the coach doesn't accept). Removing them ends their access. */
+function CoachSection() {
+  const coach = useAppStore((s) => s.account?.coach);
+  const [username, setUsername] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const save = (u: string | null) => async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await updateCoach(u);
+      tick();
+      setUsername('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Section title="Coach">
+      <Card>
+        {coach ? (
+          <>
+            <Txt v="title">@{coach}</Txt>
+            <Txt v="small" style={{ marginTop: 4 }}>
+              Your coach sees your plan and the workouts you do, and builds and changes your sessions. Their changes show up when you open the app.
+            </Txt>
+            <Button title="Remove coach" variant="secondary" loading={busy} onPress={save(null)} style={{ marginTop: S.lg }} />
+          </>
+        ) : (
+          <>
+            <Txt v="small">
+              {"Enter your coach's username. They can then see your plan and the workouts you do, and build your sessions. They don't need to accept."}
+            </Txt>
+            <TextInput
+              value={username}
+              onChangeText={setUsername}
+              placeholder="Coach username"
+              placeholderTextColor={C.ink3}
+              style={styles.input}
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={31}
+              accessibilityLabel="Coach username"
+              returnKeyType="done"
+              onSubmitEditing={save(username.trim())}
+            />
+            <Button
+              title="Add coach"
+              loading={busy}
+              disabled={username.trim().replace(/^@/, '').length < 3}
+              onPress={save(username.trim())}
+              style={{ marginTop: S.md }}
+            />
+          </>
+        )}
+        {error ? (
+          <Txt v="small" color={C.danger} style={{ marginTop: S.md }}>
+            {error}
+          </Txt>
+        ) : null}
+      </Card>
+    </Section>
+  );
+}
+
 export default function SettingsScreen() {
   // Redraw with the new colours when the scheme changes.
   useScheme();
@@ -74,30 +206,35 @@ export default function SettingsScreen() {
   const setAppearance = useAppStore((s) => s.setAppearance);
   const [targetMode, setTargetMode] = useState<'pace' | 'hr'>(plan?.profile.targets === 'hr' ? 'hr' : 'pace');
   const [maxHrText, setMaxHrText] = useState(plan?.profile.maxHr ? String(plan.profile.maxHr) : '');
-  const account = watch.account;
+  const account = useAppStore((s) => s.account);
+  const [editing, setEditing] = useState<'email' | 'password'>();
+  const [accountNote, setAccountNote] = useState<string>();
+  /** A coach's phone shows an athlete's plan: the watch, targets and plan settings are the athlete's. */
+  const coach = !!account?.username;
 
   useEffect(() => {
     refreshAccount();
   }, []);
 
-  const deleteAccount = async () => {
+  // Both end on the sign-in screen (the root layout only offers it once signed out).
+  const leave = (action: () => Promise<void>) => async () => {
     setBusy(true);
     setError(undefined);
     try {
-      await deleteAccountAndData();
+      await action();
       tick();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-    } finally {
       setBusy(false);
     }
   };
+  const deleteAccount = leave(deleteAccountAndData);
+  const signOutNow = leave(logOut);
 
   const connect = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      await ensureAccount();
       const ok = await getWatchClient(useAppStore.getState().watch).connect();
       if (ok) {
         tick();
@@ -135,6 +272,17 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={{ backgroundColor: C.page }} contentContainerStyle={styles.content}>
+      {coach ? (
+        <Section title="Coach account" first>
+          <Card>
+            <Txt v="title">@{account?.username}</Txt>
+            <Txt v="small" style={{ marginTop: 4 }}>
+              Athletes add you in their app under Settings → Coach with this username. Switch between them at the top of each tab.
+            </Txt>
+          </Card>
+        </Section>
+      ) : (
+      <>
       <Section title="Your watch" first>
         <Card>
           <View style={styles.status}>
@@ -204,6 +352,10 @@ export default function SettingsScreen() {
         </Card>
       </Section>
 
+      {account ? <CoachSection /> : null}
+      </>
+      )}
+
       {plan ? (
         <>
           {plan.profile.tri ? (
@@ -227,6 +379,7 @@ export default function SettingsScreen() {
             </Section>
           ) : null}
 
+          {coach ? null : (
           <Section title="Run targets">
             <Card>
               <Segmented
@@ -278,7 +431,10 @@ export default function SettingsScreen() {
               )}
             </Card>
           </Section>
+          )}
 
+          {/* Own programs without race times have no paces: their runs go by feel. */}
+          {plan.profile.own && !plan.profile.raceResults.length ? null : (
           <Section title={plan.profile.tri ? 'Run paces' : hrOn ? 'Your paces and heart rate' : 'Your paces'}>
             <Card style={{ paddingVertical: S.sm }}>
               {zones.map((z, i) => {
@@ -288,6 +444,7 @@ export default function SettingsScreen() {
               })}
             </Card>
           </Section>
+          )}
 
           <Section title="Plan">
             <Card style={{ paddingVertical: S.sm }}>
@@ -295,6 +452,21 @@ export default function SettingsScreen() {
                 label={plan.profile.own ? 'Program' : 'Race'}
                 value={plan.profile.own ? 'Own program' : `${plan.profile.eventName || (plan.profile.tri ? TRI_LABEL[plan.profile.tri.distance] : RACE_LABEL[plan.profile.goal])}, ${formatShortDate(plan.raceDate)}`}
               />
+              {plan.profile.own ? (
+                // Own programs: what the athlete builds with, and the targets they gave.
+                <>
+                  <Row label="Sports" value={ownSports(plan.profile).map((x) => SPORT_NAME[x]).join(', ')} />
+                  {plan.profile.own.ftp ? <Row label="FTP" value={`${plan.profile.own.ftp} W`} /> : null}
+                  {plan.profile.own.rideSpeed ? <Row label="Usual ride speed" value={`${plan.profile.own.rideSpeed} km/h`} /> : null}
+                  {plan.profile.own.swimPace ? <Row label="Usual swim pace" value={`${formatPace(plan.profile.own.swimPace)} /100 m`} /> : null}
+                  <Row
+                    label="Times"
+                    value={plan.profile.raceResults.length ? plan.profile.raceResults.map((r) => `${RACE_LABEL[r.distance]} ${formatClock(r.timeSec)}`).join(', ') : 'None, runs go by feel'}
+                    last
+                  />
+                </>
+              ) : (
+              <>
               <Row label="Level" value={LEVEL_LABEL[plan.profile.level]} />
               {plan.profile.tri ? (
                 <>
@@ -326,11 +498,15 @@ export default function SettingsScreen() {
                 value={plan.profile.raceResults.map((r) => `${RACE_LABEL[r.distance]} ${formatClock(r.timeSec)}`).join(', ')}
                 last
               />
-              <Button title="Change plan settings" variant="secondary" onPress={() => router.push('/onboarding?edit=1')} style={{ marginVertical: S.md }} />
+              </>
+              )}
+              {coach ? null : (
+                <Button title="Change plan settings" variant="secondary" onPress={() => router.push('/onboarding?edit=1')} style={{ marginVertical: S.md }} />
+              )}
             </Card>
           </Section>
 
-          {accepted.length ? (
+          {accepted.length && !coach ? (
             <Section title="Fine-tuning applied">
               <Card style={{ paddingVertical: S.sm }}>
                 {accepted.map((s, i) => (
@@ -365,9 +541,58 @@ export default function SettingsScreen() {
       {account ? (
         <Section title="Account">
           <Card>
-            <Txt v="bodyReg">
-              Deleting your account removes it from the Train2Race server with your watch connections and synced activities. Your plan
-              stays on this phone.
+            <Txt v="title">{account.email ?? 'Signed in'}</Txt>
+            <Txt v="small" style={{ marginTop: 4 }}>
+              {coach
+                ? "Your athletes' plans are saved to their accounts."
+                : 'Your plan is saved to your account, so it is there when you log in on another phone.'}
+            </Txt>
+            {account.email ? (
+              <View style={{ marginTop: S.md }}>
+                {(['email', 'password'] as const).map((k, i) => (
+                  <View key={k}>
+                    {i ? <Divider /> : null}
+                    <Pressable
+                      onPress={() => {
+                        tick();
+                        setAccountNote(undefined);
+                        setEditing(editing === k ? undefined : k);
+                      }}
+                      style={styles.row}
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: editing === k }}
+                    >
+                      <Txt v="body">{k === 'email' ? 'Change email' : 'Change password'}</Txt>
+                      <Icon name={editing === k ? 'chevron-up' : 'chevron-right'} size={22} color={C.ink3} />
+                    </Pressable>
+                    {editing === k ? (
+                      <AccountForm
+                        key={k}
+                        kind={k}
+                        onDone={(note) => {
+                          setEditing(undefined);
+                          setAccountNote(note);
+                        }}
+                      />
+                    ) : null}
+                  </View>
+                ))}
+                <Divider />
+              </View>
+            ) : null}
+            {accountNote ? (
+              <Txt v="small" color={C.success} style={{ marginTop: S.md }}>
+                {accountNote}
+              </Txt>
+            ) : null}
+            <Button title="Log out" variant="secondary" loading={busy} onPress={signOutNow} style={{ marginTop: S.lg }} />
+            {error ? (
+              <Txt v="small" color={C.danger} style={{ marginTop: S.md }}>
+                {error}
+              </Txt>
+            ) : null}
+            <Txt v="bodyReg" style={{ marginTop: S.xl }}>
+              Deleting your account removes it from the Train2Race server with your plan, watch connections and synced activities.
             </Txt>
             <Button
               title={confirmAccountDelete ? 'Tap again to delete your account' : 'Delete account'}
@@ -383,7 +608,7 @@ export default function SettingsScreen() {
         </Section>
       ) : null}
 
-      {plan ? (
+      {plan && !coach ? (
         <Button
           title={confirmDelete ? 'Tap again to delete your plan' : 'Delete plan'}
           variant="danger"

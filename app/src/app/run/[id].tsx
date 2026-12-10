@@ -4,19 +4,20 @@ import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, G, Line, Path, Polyline, Rect } from 'react-native-svg';
-import { Button, Card, Icon, IconButton, Section, Txt } from '@/components/ui';
+import { Button, Card, Icon, IconButton, Section, Segmented, Txt } from '@/components/ui';
 import type { IconName } from '@/components/ui';
 import { StepList } from '@/components/workout';
-import { analyzeWorkout, formatClock, formatLongDate, formatPace, hrZones, kmSplits, paceCurve } from '@/engine';
-import type { CompletedActivity, StepResult } from '@/engine';
+import { analyzeWorkout, formatClock, formatLongDate, formatPace, hrZones, joinLegs, kmSplits, legsOf, paceCurve } from '@/engine';
+import type { CompletedActivity, Sport, StepResult } from '@/engine';
 import { PROVIDER_LABEL } from '@/services/watch/types';
-import { usePlanView } from '@/store/appStore';
-import { C, F, R, S, TYPE_COLOR, TYPE_LABEL, themed } from '@/theme';
+import { useAppStore, usePlanView } from '@/store/appStore';
+import { C, EXTRA_GRAD, F, R, S, SPORT_NAME, TYPE_COLOR, TYPE_LABEL, themed } from '@/theme';
 import { useScheme } from '@/theme/scheme';
 
-// Details of a synced run (or ride or swim), opened from the "Your run" card of a session:
-// route, totals, laps against their targets, km splits and charts of pace, elevation and heart rate.
-// Sections without data (an indoor run has no route, COROS sends no per-second data) are left out.
+// Details of a synced run, ride, swim or brick, opened from the "Your …" card of a session: route, totals,
+// laps against their targets, splits and charts of pace (speed on the bike), power, elevation and heart
+// rate, and time in heart-rate zones. A brick shows one sport at a time (Ride / Run at the top). Sections
+// without data (an indoor run has no route, an old COROS sync has no per-second data) are left out.
 
 export default function RunScreen() {
   useScheme();
@@ -24,37 +25,67 @@ export default function RunScreen() {
   const view = usePlanView();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const workout = view?.plan.workouts.find((w) => w.id === id);
-  const act = workout ? view?.matches.get(workout.id) : undefined;
+  const activities = useAppStore((s) => s.activities);
+  const [pick, setPick] = useState<Sport>();
+  // A session's id, or an activity's id: the session it counts for, if any (none for a run on a rest day).
+  const workout = view?.plan.workouts.find((w) => {
+    const m = view.matches.get(w.id);
+    return w.id === id || (!!m && legsOf(m).some((l) => l.id === id));
+  });
+  const act = workout ? view?.matches.get(workout.id) : activities.find((a) => a.id === id);
   const back = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
-  if (!view || !workout || !act) {
+  if (!view || !act) {
     return (
       <View style={[styles.empty, { paddingTop: insets.top }]}>
-        <Txt v="h2">No run synced</Txt>
+        <Txt v="h2">No session synced</Txt>
         <Button title="Back" onPress={back} style={{ marginTop: S.xl }} />
       </View>
     );
   }
 
-  const sport = act.sport ?? 'run';
-  const analysis = analyzeWorkout(workout, act);
-  const series = act.series && act.series.length > 1 ? act.series : undefined;
-  const maxHr = view.plan.profile.maxHr;
-  const km = act.distanceM / 1000;
-  const curve = series && sport === 'run' ? paceCurve(series) : [];
+  // A brick or race day: one part per sport (its legs joined), picked at the top.
+  const legs = legsOf(act);
+  const sports = [...new Set(legs.map((l) => l.sport ?? 'run'))];
+  const sport = pick && sports.includes(pick) ? pick : sports[0];
+  const mine = legs.filter((l) => (l.sport ?? 'run') === sport);
+  const part = mine.length === 1 ? mine[0] : joinLegs(mine);
+
+  // Not part of the plan: grey, like everywhere else.
+  const color = workout ? TYPE_COLOR[workout.type] : EXTRA_GRAD[1];
+  const analysis = workout ? analyzeWorkout(workout, act) : undefined;
+  const series = part.series && part.series.length > 1 ? part.series : undefined;
+  const km = part.distanceM / 1000;
+  const avgPace = part.distanceM > 0 ? part.durationS / km : 0;
+  // Swims: pace over the last 50 m, and anything under 5:00 /100 m counts as swimming.
+  const curve = series ? (sport === 'swim' ? paceCurve(series, 50, 3000) : paceCurve(series, sport === 'bike' ? 500 : 200)) : [];
   const paces = curve.flatMap((p) => (p.pace === null ? [] : [p.pace]));
-  const maxPace = act.maxSpeed ? 1000 / act.maxSpeed : paces.length ? Math.min(...paces) : undefined;
-  const elevations = series?.flatMap((p) => (p[3] === null ? [] : [p[3]])) ?? [];
+  const fastest = part.maxSpeed ? 1000 / part.maxSpeed : paces.length ? Math.min(...paces) : undefined;
+  const elevations = sport === 'swim' ? [] : (series?.flatMap((p) => (p[3] === null ? [] : [p[3]])) ?? []);
   const hrs = series?.flatMap((p) => (p[2] === null ? [] : [p[2]])) ?? [];
-  const splits = series && sport === 'run' ? kmSplits(series) : [];
+  const watts = series?.flatMap((p) => (p[4] === null || p[4] === undefined ? [] : [p[4]])) ?? [];
+  const splits = series ? kmSplits(series, sport === 'bike' ? 5000 : sport === 'swim' ? 100 : 1000) : [];
+  // Laps: the session's steps with their targets when the laps line up with them, else the watch's own laps.
+  const laps: StepResult[] =
+    analysis?.lapsMatched
+      ? analysis.steps.filter((s) => (s.sport ?? 'run') === sport)
+      : (part.laps ?? [])
+          .filter((l) => l.distanceM >= 30 && l.durationS > 0)
+          .map((l, i) => ({ label: `Lap ${i + 1}`, role: 'run', sport, actualPace: l.durationS / (l.distanceM / 1000), distanceM: l.distanceM, deviation: 0, actualPower: l.avgPower, avgHr: l.avgHr }));
+  // Zones need a max heart rate: the athlete's own, else an estimate from the highest one in their synced
+  // sessions (hard sessions rarely go above about 95 % of max).
+  const seenMax = Math.max(0, ...activities.map((a) => a.maxHr ?? 0), ...hrs);
+  const maxHr = view.plan.profile.maxHr ?? (seenMax ? Math.round(seenMax / 0.95) : undefined);
   const source = act.source === 'demo' ? 'Demo watch' : [PROVIDER_LABEL[act.source], act.device].filter(Boolean).join(' ');
+  const per = sport === 'swim' ? 10 : 1;
+  const paceUnit = sport === 'swim' ? '/100 m' : '/km';
+  const speed = (pace: number) => (3600 / pace).toFixed(1);
 
   return (
     <View style={{ flex: 1, backgroundColor: C.page }}>
       <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + S.xxl }}>
-        {act.route ? (
-          <RouteMap route={act.route} color={TYPE_COLOR[workout.type]} height={220 + insets.top} />
+        {part.route ? (
+          <RouteMap route={part.route} color={color} height={220 + insets.top} />
         ) : (
           <View style={{ height: insets.top + 56 }} />
         )}
@@ -63,11 +94,11 @@ export default function RunScreen() {
         </View>
 
         <View style={styles.body}>
-          <Txt v="h1">{workout.title}</Txt>
+          <Txt v="h1">{workout?.title ?? act.name ?? SPORT_NAME[sport]}</Txt>
           <View style={styles.line}>
-            <View style={[styles.typeDot, { backgroundColor: TYPE_COLOR[workout.type] }]} />
+            <View style={[styles.typeDot, { backgroundColor: color }]} />
             <Txt v="body">
-              {TYPE_LABEL[workout.type]} · {km.toFixed(2)} km
+              {workout ? TYPE_LABEL[workout.type] : 'Not in your plan'} · {(act.distanceM / 1000).toFixed(2)} km · {formatClock(act.durationS)}
             </Txt>
           </View>
           <InfoLine icon="calendar-blank-outline">
@@ -75,32 +106,31 @@ export default function RunScreen() {
           </InfoLine>
           <InfoLine icon="watch-variant">{source}</InfoLine>
 
+          {sports.length > 1 ? (
+            <View style={{ marginTop: S.xl }}>
+              <Segmented value={sport} onChange={setPick} options={sports.map((x) => ({ value: x, label: SPORT_NAME[x] }))} />
+            </View>
+          ) : null}
+
           <View style={styles.stats}>
-            <Stat label="Distance" value={km.toFixed(2)} unit="km" />
-            <Stat label="Time" value={formatClock(act.durationS)} />
+            <Stat label="Distance" value={sport === 'swim' ? String(part.distanceM) : km.toFixed(2)} unit={sport === 'swim' ? 'm' : 'km'} />
+            <Stat label="Time" value={formatClock(part.durationS)} />
             {sport === 'bike' ? (
-              <Stat label="Avg speed" value={(3600 / analysis.avgPace).toFixed(1)} unit="km/h" />
-            ) : sport === 'swim' ? (
-              <Stat label="Avg pace" value={formatPace(analysis.avgPace / 10)} unit="/100 m" />
+              <Stat label="Avg speed" value={speed(avgPace)} unit="km/h" />
             ) : (
-              <Stat label="Avg pace" value={formatPace(analysis.avgPace)} unit="/km" />
+              <Stat label="Avg pace" value={formatPace(avgPace / per)} unit={paceUnit} />
             )}
-            {act.elevationGainM !== undefined ? <Stat label="Elevation gain" value={String(act.elevationGainM)} unit="m" /> : null}
-            {act.avgHr ? <Stat label="Avg HR" value={String(act.avgHr)} /> : null}
-            {act.cadence ? <Stat label="Cadence" value={String(act.cadence)} /> : null}
-            {act.calories ? <Stat label="Calories" value={String(act.calories)} /> : null}
+            {watts.length ? <Stat label="Avg power" value={String(Math.round(watts.reduce((a, b) => a + b, 0) / watts.length))} unit="W" /> : null}
+            {part.elevationGainM !== undefined && sport !== 'swim' ? <Stat label="Elevation gain" value={String(part.elevationGainM)} unit="m" /> : null}
+            {part.avgHr ? <Stat label="Avg HR" value={String(part.avgHr)} unit="bpm" /> : null}
+            {part.cadence ? <Stat label="Cadence" value={String(part.cadence)} unit="spm" /> : null}
+            {part.calories ? <Stat label="Calories" value={String(part.calories)} /> : null}
           </View>
 
-          <Section title="Session">
-            <Card>
-              <StepList blocks={workout.blocks} />
-            </Card>
-          </Section>
-
-          {analysis.lapsMatched && sport === 'run' ? (
-            <Section title="Laps" right={<Legend />}>
+          {laps.length > 1 ? (
+            <Section title="Laps" right={laps.some((l) => l.target || l.power) ? <Legend /> : undefined}>
               <Card>
-                <LapChart steps={analysis.steps} />
+                <LapChart steps={laps} sport={sport} />
               </Card>
             </Section>
           ) : null}
@@ -108,24 +138,33 @@ export default function RunScreen() {
           {splits.length > 1 ? (
             <Section title="Splits">
               <Card>
-                <Splits splits={splits} color={TYPE_COLOR[workout.type]} />
+                <Splits splits={splits} sport={sport} color={color} />
               </Card>
             </Section>
           ) : null}
 
           {paces.length > 1 ? (
-            <Section title="Pace">
+            <Section title={sport === 'bike' ? 'Speed' : 'Pace'}>
               <Card>
-                <AreaChart
-                  points={curve.map((p) => ({ x: p.km, y: p.pace }))}
-                  color={C.success}
-                  invert
-                  format={formatPace}
-                  unit="/km"
-                  xMax={km}
-                />
-                <Row label="Avg. pace" value={`${formatPace(analysis.avgPace)} /km`} />
-                {maxPace ? <Row label="Max. pace" value={`${formatPace(maxPace)} /km`} last /> : null}
+                {sport === 'bike' ? (
+                  <AreaChart points={curve.map((p) => ({ x: p.km, y: p.pace === null ? null : 3600 / p.pace }))} color={C.success} format={(v) => String(Math.round(v))} unit="km/h" xMax={km} />
+                ) : (
+                  <AreaChart points={curve.map((p) => ({ x: p.km, y: p.pace === null ? null : p.pace / per }))} color={C.success} invert format={formatPace} unit={paceUnit} xMax={km} />
+                )}
+                <Row label={sport === 'bike' ? 'Avg. speed' : 'Avg. pace'} value={sport === 'bike' ? `${speed(avgPace)} km/h` : `${formatPace(avgPace / per)} ${paceUnit}`} />
+                {fastest ? (
+                  <Row label={sport === 'bike' ? 'Max. speed' : 'Max. pace'} value={sport === 'bike' ? `${speed(fastest)} km/h` : `${formatPace(fastest / per)} ${paceUnit}`} last />
+                ) : null}
+              </Card>
+            </Section>
+          ) : null}
+
+          {series && watts.length > 1 ? (
+            <Section title="Power">
+              <Card>
+                <AreaChart points={series.map((p) => ({ x: p[0] / 1000, y: p[4] ?? null }))} color={C.warn} format={(v) => String(Math.round(v))} unit="W" xMax={km} />
+                <Row label="Avg. power" value={`${Math.round(watts.reduce((a, b) => a + b, 0) / watts.length)} W`} />
+                <Row label="Max. power" value={`${Math.max(...watts)} W`} last />
               </Card>
             </Section>
           ) : null}
@@ -134,7 +173,7 @@ export default function RunScreen() {
             <Section title="Elevation">
               <Card>
                 <AreaChart points={series.map((p) => ({ x: p[0] / 1000, y: p[3] }))} color={C.info} format={(v) => String(Math.round(v))} unit="m" xMax={km} />
-                {act.elevationGainM !== undefined ? <Row label="Elevation gain" value={`${act.elevationGainM} m`} /> : null}
+                {part.elevationGainM !== undefined ? <Row label="Elevation gain" value={`${part.elevationGainM} m`} /> : null}
                 <Row label="Max elevation" value={`${Math.round(Math.max(...elevations))} m`} last />
               </Card>
             </Section>
@@ -144,23 +183,24 @@ export default function RunScreen() {
             <Section title="Heart rate">
               <Card>
                 <AreaChart points={series.map((p) => ({ x: p[0] / 1000, y: p[2] }))} color={C.danger} format={(v) => String(Math.round(v))} unit="bpm" xMax={km} />
-                <Row label="Avg. heart rate" value={`${act.avgHr ?? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)} bpm`} />
-                <Row label="Max. heart rate" value={`${act.maxHr ?? Math.max(...hrs)} bpm`} last />
+                <Row label="Avg. heart rate" value={`${part.avgHr ?? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length)} bpm`} />
+                <Row label="Max. heart rate" value={`${part.maxHr ?? Math.max(...hrs)} bpm`} last />
               </Card>
             </Section>
           ) : null}
 
-          {series && hrs.length > 1 ? (
+          {series && hrs.length > 1 && maxHr ? (
             <Section title="Heart rate zones">
               <Card>
-                {maxHr ? (
-                  <Zones series={series} maxHr={maxHr} />
-                ) : (
-                  <>
-                    <Txt v="small">Add your max heart rate to see the time you spent in each zone.</Txt>
-                    <Button title="Open settings" variant="secondary" small onPress={() => router.push('/settings')} style={{ marginTop: S.md, alignSelf: 'flex-start' }} />
-                  </>
-                )}
+                <Zones series={series} maxHr={maxHr} estimated={!view.plan.profile.maxHr} onSettings={() => router.push('/settings')} />
+              </Card>
+            </Section>
+          ) : null}
+
+          {workout ? (
+            <Section title="Session">
+              <Card>
+                <StepList blocks={workout.blocks} />
               </Card>
             </Section>
           ) : null}
@@ -193,7 +233,7 @@ function InfoLine({ icon, children }: { icon: IconName; children: ReactNode }) {
 function Stat({ label, value, unit }: { label: string; value: string; unit?: string }) {
   return (
     <View style={styles.stat}>
-      <Text style={styles.statLabel}>{label.toUpperCase()}</Text>
+      <Text style={styles.statLabel}>{label}</Text>
       <Text style={styles.statValue}>
         {value}
         {unit ? <Text style={styles.statUnit}> {unit}</Text> : null}
@@ -246,78 +286,131 @@ function Legend() {
   return (
     <View style={styles.legend}>
       <View style={styles.legendDot} />
-      <Text style={styles.legendText}>TARGET</Text>
+      <Text style={styles.legendText}>Target</Text>
     </View>
   );
 }
 
-/** One bar per lap: width by distance, height by speed. The dark band is the target pace. */
-function LapChart({ steps }: { steps: StepResult[] }) {
+/**
+ * What a lap bar shows, by sport: speed for runs and swims (labelled with the pace), power for rides with a
+ * power meter (else speed). Taller is faster or harder; the band is the step's target range.
+ */
+function lapScale(sport: Sport, steps: StepResult[]) {
+  if (sport === 'bike' && steps.some((s) => s.actualPower)) {
+    return {
+      value: (s: StepResult) => s.actualPower ?? 0,
+      band: (s: StepResult): [number, number] | undefined => (s.power ? [s.power.low, s.power.high] : undefined),
+      text: (s: StepResult) => `${s.actualPower ?? '–'} W`,
+    };
+  }
+  if (sport === 'bike') {
+    return { value: (s: StepResult) => 3600 / s.actualPace, band: () => undefined, text: (s: StepResult) => `${(3600 / s.actualPace).toFixed(1)}` };
+  }
+  const per = sport === 'swim' ? 10 : 1; // swim targets and labels are per 100 m
+  return {
+    value: (s: StepResult) => 1000 / s.actualPace,
+    band: (s: StepResult): [number, number] | undefined => (s.target ? [1000 / (s.target.slow * per), 1000 / (s.target.fast * per)] : undefined),
+    text: (s: StepResult) => formatPace(s.actualPace / per),
+  };
+}
+
+/** One bar per lap: width by distance, height by speed (or power), the value on the bar, the target band behind it. */
+function LapChart({ steps, sport }: { steps: StepResult[]; sport: Sport }) {
   const [w, onLayout] = useWidth();
-  const h = 170;
-  const gap = 2;
-  const speeds = steps.flatMap((s) => [1000 / s.actualPace, ...(s.target ? [1000 / s.target.fast] : [])]);
-  const top = Math.max(...speeds) * 1.08;
+  const h = 200;
+  const gap = 3;
+  const scale = lapScale(sport, steps);
+  const values = steps.flatMap((s) => [scale.value(s), ...(scale.band(s) ?? [])]);
+  const top = Math.max(...values) * 1.06;
+  const floor = Math.min(...values) * 0.7; // bars start above zero, so differences show
+  const y = (v: number) => h - (Math.max(0, v - floor) / (top - floor)) * h;
   const total = steps.reduce((a, s) => a + Math.max(s.distanceM, 1), 0);
-  const y = (speed: number) => h - (speed / top) * h;
-  let x = 0;
+  const widths = steps.map((s) => Math.max(3, ((w - gap * (steps.length - 1)) * Math.max(s.distanceM, 1)) / total));
+  const lefts: number[] = [];
+  for (let i = 0, x = 0; i < widths.length; x += widths[i] + gap, i++) lefts.push(x);
+  const unit = sport === 'bike' ? (steps.some((s) => s.actualPower) ? 'W' : 'km/h') : sport === 'swim' ? '/100 m' : '/km';
   return (
-    <View onLayout={onLayout}>
-      {w ? (
-        <Svg width={w} height={h}>
-          {steps.map((s, i) => {
-            const bw = Math.max(3, ((w - gap * steps.length) * Math.max(s.distanceM, 1)) / total);
-            const x0 = x;
-            x += bw + gap;
-            const inRange = !s.target || Math.abs(s.deviation) <= 0.02;
-            const bar = s.role === 'recover' ? C.trackSoft : inRange ? C.segDone : C.warn;
-            return (
-              <G key={i}>
-                <Rect x={x0} y={y(1000 / s.actualPace)} width={bw} height={h - y(1000 / s.actualPace)} rx={2} fill={bar} />
-                {s.target ? (
-                  <Rect
-                    x={x0}
-                    y={y(1000 / s.target.fast)}
-                    width={bw}
-                    height={Math.max(4, y(1000 / s.target.slow) - y(1000 / s.target.fast))}
-                    fill={C.ink}
-                    opacity={0.75}
-                  />
-                ) : null}
-              </G>
-            );
-          })}
-        </Svg>
-      ) : null}
+    <View>
+      <View onLayout={onLayout}>
+        {w ? (
+          <Svg width={w} height={h}>
+            {steps.map((s, i) => {
+              const band = scale.band(s);
+              const inRange = !band || Math.abs(s.deviation) <= 0.02;
+              const rest = s.role === 'recover';
+              const bar = rest ? C.info : inRange ? C.segDone : C.warn;
+              const yv = Math.min(y(scale.value(s)), h - 6);
+              return (
+                <G key={i}>
+                  {band ? <Rect x={lefts[i]} y={y(band[1])} width={widths[i]} height={Math.max(5, y(band[0]) - y(band[1]))} rx={3} fill={C.ink} /> : null}
+                  <Rect x={lefts[i]} y={yv} width={widths[i]} height={h - yv} rx={4} fill={bar} opacity={rest ? 0.75 : 0.72} />
+                </G>
+              );
+            })}
+          </Svg>
+        ) : null}
+        {/* The value on each bar wide enough to hold it. */}
+        {w
+          ? steps.map((s, i) =>
+              widths[i] >= 40 && s.role !== 'recover' ? (
+                <Text key={i} style={[styles.lapValue, { left: lefts[i], width: widths[i], top: Math.min(y(scale.value(s)), h - 26) + 6 }]} numberOfLines={1}>
+                  {scale.text(s)}
+                </Text>
+              ) : null,
+            )
+          : null}
+      </View>
       <Txt v="small" style={{ marginTop: S.sm }}>
-        Taller is faster. Green laps were on target, orange ones off it; grey bars are rests.
+        Taller is {sport === 'bike' && unit === 'W' ? 'harder' : 'faster'}. Green laps were on target, orange ones off it; blue bars are rests.
       </Txt>
+      <View style={[styles.splitRow, { marginTop: S.md }]}>
+        <Text style={[styles.th, { flex: 1 }]}>Lap</Text>
+        <Text style={[styles.th, { width: 64, textAlign: 'right' }]}>{sport === 'swim' ? 'm' : 'km'}</Text>
+        <Text style={[styles.th, { width: 76, textAlign: 'right' }]}>{unit}</Text>
+        <Text style={[styles.th, { width: 48, textAlign: 'right' }]}>bpm</Text>
+      </View>
+      {steps.map((s, i) => (
+        <View key={i} style={[styles.lapRow, i < steps.length - 1 && styles.rowLine]}>
+          <Text style={[styles.td, { flex: 1 }]} numberOfLines={1}>
+            {s.label}
+          </Text>
+          <Text style={[styles.td, { width: 64, textAlign: 'right' }]}>{sport === 'swim' ? Math.round(s.distanceM) : (s.distanceM / 1000).toFixed(2)}</Text>
+          <Text style={[styles.td, { width: 76, textAlign: 'right', fontFamily: F.bold }]}>{scale.text(s).replace(' W', '')}</Text>
+          <Text style={[styles.td, { width: 48, textAlign: 'right', color: C.ink2 }]}>{s.avgHr ?? '–'}</Text>
+        </View>
+      ))}
     </View>
   );
 }
 
-function Splits({ splits, color }: { splits: { label: string; pace: number }[]; color: string }) {
+/** Splits: pace per km (per 100 m in the pool), speed per 5 km on the bike; the change from the split before. */
+function Splits({ splits, sport, color }: { splits: { label: string; pace: number }[]; sport: Sport; color: string }) {
   const fastest = Math.min(...splits.map((s) => s.pace));
+  const per = sport === 'swim' ? 10 : 1;
+  const text = (pace: number) => (sport === 'bike' ? `${(3600 / pace).toFixed(1)} km/h` : `${formatPace(pace / per)}${sport === 'swim' ? '/100m' : '/km'}`);
+  const change = (prev: number, cur: number) => (sport === 'bike' ? 3600 / cur - 3600 / prev : (prev - cur) / per);
+  const changeText = (d: number) => (sport !== 'bike' ? signed(d) : Math.abs(d) < 0.05 ? '0.0' : `${d > 0 ? '+' : '-'}${Math.abs(d).toFixed(1)}`);
   return (
     <View>
       <View style={styles.splitRow}>
-        <Text style={[styles.th, { width: 44 }]}>KM</Text>
-        <Text style={[styles.th, { flex: 1 }]}>AVG PACE</Text>
+        <Text style={[styles.th, { width: 52 }]}>{sport === 'swim' ? 'm' : 'km'}</Text>
+        <Text style={[styles.th, { flex: 1 }]}>{sport === 'bike' ? 'Avg speed' : 'Avg pace'}</Text>
         <Text style={[styles.th, { width: 56, textAlign: 'right' }]}>+/-</Text>
       </View>
       {splits.map((s, i) => {
-        const diff = i ? splits[i - 1].pace - s.pace : 0;
+        const diff = i ? change(splits[i - 1].pace, s.pace) : 0;
+        const same = sport === 'bike' ? Math.abs(diff) < 0.05 : Math.round(diff) === 0;
         return (
-          <View key={s.label} style={styles.splitRow}>
-            <Text style={[styles.td, { width: 44 }]}>{s.label}</Text>
+          <View key={s.label + i} style={styles.splitRow}>
+            <Text style={[styles.td, { width: 52 }]}>{s.label}</Text>
             <View style={{ flex: 1 }}>
-              <View style={[styles.splitBar, { width: `${Math.max(35, (fastest / s.pace) * 100)}%`, backgroundColor: color }]}>
-                <Text style={styles.splitText}>{formatPace(s.pace)}/km</Text>
+              <View style={[styles.splitBar, { width: `${Math.max(40, (fastest / s.pace) * 100)}%`, backgroundColor: color }]}>
+                <Text style={styles.splitText} numberOfLines={1}>
+                  {text(s.pace)}
+                </Text>
               </View>
             </View>
-            <Text style={[styles.td, { width: 56, textAlign: 'right', color: !i || Math.round(diff) === 0 ? C.ink2 : diff > 0 ? C.success : C.danger }]}>
-              {i ? signed(diff) : ''}
-            </Text>
+            <Text style={[styles.td, { width: 56, textAlign: 'right', color: !i || same ? C.ink2 : diff > 0 ? C.success : C.danger }]}>{i ? changeText(diff) : ''}</Text>
           </View>
         );
       })}
@@ -413,7 +506,7 @@ function AreaChart({
 
 const ZONE_COLORS = () => [C.ink3, C.info, C.success, C.warn, C.danger];
 
-function Zones({ series, maxHr }: { series: NonNullable<CompletedActivity['series']>; maxHr: number }) {
+function Zones({ series, maxHr, estimated, onSettings }: { series: NonNullable<CompletedActivity['series']>; maxHr: number; estimated: boolean; onSettings: () => void }) {
   const colors = ZONE_COLORS();
   return (
     <View style={{ gap: S.md }}>
@@ -435,7 +528,12 @@ function Zones({ series, maxHr }: { series: NonNullable<CompletedActivity['serie
           </View>
         </View>
       ))}
-      <Txt v="small">Zones are shares of your max heart rate ({maxHr} bpm): 60, 70, 80 and 90 %.</Txt>
+      <Txt v="small">
+        {estimated
+          ? `Zones are shares of an estimated max heart rate (${maxHr} bpm, from the highest one in your synced sessions): 60, 70, 80 and 90 %. Add your own max heart rate for exact zones.`
+          : `Zones are shares of your max heart rate (${maxHr} bpm): 60, 70, 80 and 90 %.`}
+      </Txt>
+      {estimated ? <Button title="Open settings" variant="secondary" small onPress={onSettings} style={{ alignSelf: 'flex-start' }} /> : null}
     </View>
   );
 }
@@ -450,7 +548,7 @@ const styles = themed(() =>
     typeDot: { width: 18, height: 18, borderRadius: 5 },
     stats: { flexDirection: 'row', flexWrap: 'wrap', marginTop: S.xl, rowGap: S.lg },
     stat: { width: '33.33%', alignItems: 'center' },
-    statLabel: { fontFamily: F.semibold, fontSize: 12, color: C.ink2, letterSpacing: 0.3 },
+    statLabel: { fontFamily: F.semibold, fontSize: 13, color: C.ink2 },
     statValue: { fontFamily: F.display, fontSize: 28, lineHeight: 32, color: C.ink, marginTop: 2 },
     statUnit: { fontFamily: F.semibold, fontSize: 14 },
     row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: S.md },
@@ -464,6 +562,8 @@ const styles = themed(() =>
     splitRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },
     splitBar: { height: 32, borderRadius: R.block, justifyContent: 'center', paddingHorizontal: S.sm },
     splitText: { fontFamily: F.semibold, fontSize: 14, color: '#fff' },
+    lapRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 },
+    lapValue: { position: 'absolute', textAlign: 'center', fontFamily: F.bold, fontSize: 13, color: '#0B2E14' },
     axis: { fontFamily: F.medium, fontSize: 11, color: C.ink2 },
     axisUnit: { fontFamily: F.medium, fontSize: 11, color: C.ink2, marginBottom: 4 },
     zoneHead: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },

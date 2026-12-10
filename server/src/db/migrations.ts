@@ -96,6 +96,33 @@ export const MIGRATIONS: { version: number; name: string; sql: string }[] = [
       CREATE INDEX activities_bucket_date ON activities(bucket, date);
     `,
   },
+  {
+    version: 2,
+    name: 'email accounts and saved plans',
+    sql: `
+      -- Email and password sign-in. One password account per email (Apple accounts may share it).
+      ALTER TABLE users ADD COLUMN password_hash text;
+      CREATE UNIQUE INDEX users_login_email ON users (lower(email)) WHERE password_hash IS NOT NULL;
+
+      -- The app's plan and progress, so an account finds its plan on any phone.
+      CREATE TABLE user_state (
+        user_id    uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        data       jsonb NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+    `,
+  },
+  {
+    version: 3,
+    name: 'coaches',
+    sql: `
+      -- A coach account has a username; athletes enter it in Settings to make it their coach.
+      ALTER TABLE users ADD COLUMN username text;
+      CREATE UNIQUE INDEX users_username ON users (lower(username)) WHERE username IS NOT NULL;
+      ALTER TABLE users ADD COLUMN coach_id uuid REFERENCES users(id) ON DELETE SET NULL;
+      CREATE INDEX users_coach ON users (coach_id) WHERE coach_id IS NOT NULL;
+    `,
+  },
 ];
 
 /** Brings the schema up to date. Safe to run from several servers at once. */

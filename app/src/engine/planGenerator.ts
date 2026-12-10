@@ -1,10 +1,11 @@
 import { easeWorkout } from './ease';
 import { applyHeartRate } from './heartRate';
-import { addDays, diffDays, startOfWeek, weekdayOf } from './dates';
+import { WEEKDAY_LONG, addDays, diffDays, startOfWeek, weekdayOf } from './dates';
 import { formatClock } from './format';
 import { RACE_METERS, clamp, estimateVdot, paceRangeForZone, predictRaceSeconds } from './paces';
 import { isAdjacent, selectQualityDays, selectRunDays } from './schedule';
-import { addExtras, buildOwnPlan } from './custom';
+import { addExtras, addedOn, buildOwnPlan } from './custom';
+import { blocksLoad, cardioKm } from './load';
 import { isRunSession } from './sport';
 import { crossTrainingRide } from './triSessions';
 import { RIDE_SWIM_PERIOD_DAYS, generateTriPlan, growthCap, validateTriProfile } from './triPlan';
@@ -71,8 +72,15 @@ const LONG_SHARE_BONUS: Record<GoalDistance, number> = { '5k': 0, '10k': 0.02, h
 /** Long run the plan builds towards by the end of the peak phase. */
 const LONG_PEAK_FLOOR: Record<GoalDistance, number> = { '5k': 8, '10k': 11, half: 18, marathon: 30 };
 const LONG_FLOOR_RISK: Record<InjuryRisk, number> = { low: 1, moderate: 1, high: 0.85 };
-/** A ride in place of an easy run lasts this much longer than the run, for about the same aerobic work. */
-export const RIDE_TIME_PER_RUN = 1.25;
+/**
+ * Rides in a running plan last this many times an easy run, between RIDE_MIN_MIN and RIDE_MAX_MIN:
+ * riding loads the body less per minute, so it takes longer for a worthwhile aerobic session.
+ */
+export const RIDE_TIME_PER_RUN = 2;
+export const RIDE_MIN_MIN = 45;
+export const RIDE_MAX_MIN = 120;
+/** A first ride may be this long however little the athlete rides now (then +10 % every two weeks). */
+export const RIDE_FLOOR_KM = 30;
 
 /** How each level changes the plan. */
 export const LEVEL: Record<
@@ -204,11 +212,20 @@ export function validateProfile(p: UserProfile): string[] {
   if (c && !(c.perWeek >= 1 && c.perWeek <= 2)) errors.push('Pick 1 or 2 rides a week.');
   if (c && !(c.rideSpeed >= 12 && c.rideSpeed <= 50)) errors.push('Enter a ride speed between 12 and 50 km/h.');
   if (c?.ftp !== undefined && !(c.ftp >= 60 && c.ftp <= 600)) errors.push('Enter an FTP between 60 and 600 W, or leave it empty.');
-  if (c && !(c.weeklyKm >= 0 && c.longestKm >= 0)) errors.push('Enter how much you ride now (0 is fine).');
+  if (c && !(c.longestKm >= 0)) errors.push('Enter your longest recent ride (0 is fine).');
   return errors;
 }
 
-type Built = { date: ISODate; s: BuiltSession; isKey: boolean; vdot: number; slot?: 'am' | 'pm' };
+type Built = {
+  date: ISODate;
+  s: BuiltSession;
+  isKey: boolean;
+  vdot: number;
+  slot?: 'am' | 'pm';
+  /** Easy runs: how they were built, so gym sessions can shorten them. */
+  easy?: { ctx: BuildCtx; km: number; planned: number; strides: boolean };
+  note?: string;
+};
 type QualityKind = 'intervals' | 'tempo' | 'fartlek' | 'ladder' | 'racePace';
 
 export function generatePlan(profile: UserProfile, opts: GenerateOptions = {}): TrainingPlan {
@@ -319,13 +336,16 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     return baseVdot + vdotGain * progress;
   };
   const inTraining = (date: ISODate) => date >= planStart && date < raceWindowStart;
-  const sizeFor = (kind: QualityKind, cutback: boolean) =>
-    clamp(L.sizeStart + Math.floor(counters[kind] / L.sizeEvery) - (cutback ? 1 : 0), 0, 3);
+  // Lighter weeks and the taper keep the intensity but do a smaller set.
+  const sizeFor = (kind: QualityKind, lighter: boolean) =>
+    clamp(L.sizeStart + Math.floor(counters[kind] / L.sizeEvery) - (lighter ? 1 : 0), 0, 3);
   let lastEasyKm = 5;
   // Time trials: every other lighter (cutback) week, starting with the first, never within 3 weeks of the race.
   let cutbacksSeen = 0;
   let trials = 0;
   let longRuns = 0;
+  /** The longest long run before the taper: taper long runs come down from it. */
+  let longestLong = 0;
 
   for (let w = 1; w <= N; w++) {
     const { km: weekKm, cutback, phase, longFloor } = weekTargets[w - 1];
@@ -346,12 +366,32 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     });
     const week: Built[] = [];
 
-    // 1) Quality sessions
+    // The long run's length comes first: the taper sizes the hard sessions around it. Never longer than the 90-day cap.
+    const longDate = dateOf(profile.longRunDay);
+    const longCtx = ctxFor(longDate);
+    const easyMid = paceRangeForZone('easy', longCtx.vdot)!.target;
+    let longKm = Math.max(weekKm * longShare, longFloor);
+    longKm = clamp(longKm, 5, LONG_CAP_KM[goal]);
+    longKm = Math.min(longKm, (LONG_CAP_MIN[goal] * 60) / easyMid, longCtx.maxKm);
+    // The taper shortens the long run too, by half as much as the week (80 % of the volume: 90 % of the longest).
+    if (phase === 'taper' && longestLong) longKm = Math.min(longKm, longestLong * (0.5 + (0.5 * weekKm) / reachedPeak));
+    else longestLong = Math.max(longestLong, longKm);
+    // Easy runs are sized from the unadjusted long run so a volume reduction
+    // shrinks the whole week instead of shifting km into easy runs.
+    const longKmBase = Math.floor(longKm * 2) / 2;
+    longKm = Math.max(3, Math.floor(longKm * volumeOn(longDate) * 2) / 2);
+
+    // 1) Quality sessions. The taper keeps their pace but shrinks them with the week, so the easy runs
+    //    keep the taper's share of their usual length instead of being squeezed to a few km.
     const kinds = qualityKinds(goal, phase, w, activeQuality.length);
+    const easyCount = runDays.length - activeQuality.length - 1;
+    const qualityMaxKm =
+      phase === 'taper' ? (weekKm - longKmBase - (easyCount * lastEasyKm * weekKm) / reachedPeak) / Math.max(1, activeQuality.length) : Infinity;
     const trialWeek = cutback && cutbacksSeen++ % 2 === 0 && phase !== 'taper' && diffDays(monday, raceDate) >= 21 && activeQuality.length > 0;
     activeQuality.forEach((d, i) => {
       const date = dateOf(d);
       const ctx = ctxFor(date);
+      ctx.maxKm = Math.min(ctx.maxKm, qualityMaxKm);
       if (trialWeek && i === 0) {
         // The lighter week's hard session becomes a time trial.
         week.push({ date, s: timeTrialSession(ctx, timeTrialMeters(ctx, level, trials++)), isKey: true, vdot: ctx.vdot });
@@ -359,7 +399,7 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
       }
       const kind = kinds[i];
       const n = counters[kind];
-      const size = sizeFor(kind, cutback);
+      const size = sizeFor(kind, cutback || phase === 'taper');
       let s: BuiltSession;
       switch (kind) {
         case 'intervals':
@@ -383,18 +423,7 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     });
     const qualityKm = week.reduce((sum, b) => sum + estimateBlocks(b.s.blocks, b.vdot).km, 0);
 
-    // 2) Long run, never longer than the 90-day cap
-    const longDate = dateOf(profile.longRunDay);
-    const longCtx = ctxFor(longDate);
-    const easyMid = paceRangeForZone('easy', longCtx.vdot)!.target;
-    let longKm = Math.max(weekKm * longShare, longFloor);
-    longKm = clamp(longKm, 5, LONG_CAP_KM[goal]);
-    longKm = Math.min(longKm, (LONG_CAP_MIN[goal] * 60) / easyMid, longCtx.maxKm);
-    // Easy runs are sized from the unadjusted long run so a volume reduction
-    // shrinks the whole week instead of shifting km into easy runs.
-    const longKmBase = Math.floor(longKm * 2) / 2;
-    longKm = Math.max(3, Math.floor(longKm * volumeOn(longDate) * 2) / 2);
-    // Long runs are built from blocks: progressive, two blocks, one block, in turn.
+    // 2) Long run, built from blocks: progressive, two blocks, one block, in turn.
     week.push({ date: longDate, s: longRun(longCtx, longKm, { n: longRuns, phase, cutback }), isKey: false, vdot: longCtx.vdot });
     if (inTraining(longDate)) longRuns++;
 
@@ -413,8 +442,9 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     }
     const doubleKm = doubles.reduce((sum, b) => sum + estimateBlocks(b.s.blocks, b.vdot).km, 0);
 
-    // 4) Easy runs fill the remaining run days. With cross-training the week's last easy runs become
-    //    rides of about the same effort; the long run and the hard sessions stay runs.
+    // 4) Easy runs fill the remaining run days. Rides (cross-training) go on available days without a
+    //    run, spread over the week; only when there are none do they take the week's last easy runs.
+    //    The long run and the hard sessions always stay runs.
     const used = new Set(week.map((b) => b.date));
     const easyDays = runDays.map(dateOf).filter((d) => !used.has(d));
     const remaining = weekKm - longKmBase - qualityKm - doubleKm;
@@ -422,28 +452,33 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     const perEasy = easyDays.length ? clamp(remaining / easyDays.length, 3, maxEasy) : 0;
     if (easyDays.length && phase !== 'taper') lastEasyKm = perEasy;
     const cross = profile.crossRides;
-    const rideCount = Math.min(cross?.perWeek ?? 0, easyDays.length);
-    const rideDates = new Set(easyDays.slice(easyDays.length - rideCount));
+    const freeDays = profile.availableDays.filter((d) => !runDays.includes(d)).sort((a, b) => a - b);
+    const onFree = Math.min(cross?.perWeek ?? 0, freeDays.length);
+    const swapped = Math.min((cross?.perWeek ?? 0) - onFree, easyDays.length);
+    const rideDates = new Set([
+      ...Array.from({ length: onFree }, (_, i) => dateOf(freeDays[Math.floor(((i + 0.5) * freeDays.length) / onFree)])),
+      ...easyDays.slice(easyDays.length - swapped),
+    ]);
+    // A ride lasts about twice an easy run of this week (or of a typical run when every run is a key session).
+    const easyKmForRide = easyDays.length ? perEasy : clamp(weekKm / R, 3, maxEasy);
+    for (const date of rideDates) {
+      if (!cross) break;
+      const ctx = ctxFor(date);
+      const min = clamp((easyKmForRide * paceRangeForZone('easy', ctx.vdot)!.target * RIDE_TIME_PER_RUN) / 60, RIDE_MIN_MIN, RIDE_MAX_MIN);
+      // Rides build from the longest recent ride (at least RIDE_FLOOR_KM), +10 % every two weeks, as in an Ironman plan.
+      const cap = growthCap(cross.longestKm, RIDE_FLOOR_KM, profile.startDate, date, RIDE_SWIM_PERIOD_DAYS);
+      const rideKm = Math.min(Math.round((min / 60) * cross.rideSpeed * volumeOn(date)), Math.floor(cap));
+      week.push({ date, s: crossTrainingRide(rideKm, cross.rideSpeed, cross.ftp), isKey: false, vdot: ctx.vdot });
+    }
     let stridesGiven = false;
     for (const date of easyDays) {
+      if (rideDates.has(date)) continue;
       const ctx = ctxFor(date);
       const km = Math.max(2.5, roundHalf(perEasy * volumeOn(date)));
-      if (cross && rideDates.has(date)) {
-        const rideHours = (km * paceRangeForZone('easy', ctx.vdot)!.target * RIDE_TIME_PER_RUN) / 3600;
-        // Rides build from what the athlete rides now, like an Ironman plan's: one ride is at most the
-        // longest recent ride, and a week's rides at most the current weekly km, each +10 % per two weeks.
-        const cap = Math.min(
-          growthCap(cross.longestKm, 10, profile.startDate, date, RIDE_SWIM_PERIOD_DAYS),
-          growthCap(cross.weeklyKm, 10 * rideCount, profile.startDate, date, RIDE_SWIM_PERIOD_DAYS) / rideCount,
-        );
-        const rideKm = Math.min(Math.round(rideHours * cross.rideSpeed), Math.floor(cap));
-        week.push({ date, s: crossTrainingRide(rideKm, cross.rideSpeed, cross.ftp), isKey: false, vdot: ctx.vdot });
-        continue;
-      }
       const withStrides =
         !stridesGiven && R >= 3 && !cutback && (phase === 'base' || phase === 'build') && inTraining(date);
       if (withStrides) stridesGiven = true;
-      week.push({ date, s: easyRun(ctx, km, withStrides), isKey: false, vdot: ctx.vdot });
+      week.push({ date, s: easyRun(ctx, km, withStrides), isKey: false, vdot: ctx.vdot, easy: { ctx, km, planned: km, strides: withStrides } });
     }
 
     // Mark the morning session on double days.
@@ -475,13 +510,16 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     } else if (d === sharpenDate) {
       built.push({ date: d, s: sharpenerSession(ctx), isKey: true, vdot: ctx.vdot });
     } else {
-      built.push({ date: d, s: easyRun(ctx, raceEasyKm, false), isKey: false, vdot: ctx.vdot });
+      built.push({ date: d, s: easyRun(ctx, raceEasyKm, false), isKey: false, vdot: ctx.vdot, easy: { ctx, km: raceEasyKm, planned: raceEasyKm, strides: false } });
     }
   }
   const race = raceDay(raceCtx, profile.eventName);
   const target = predictRaceSeconds(raceVdot, RACE_METERS[goal]);
   race.subtitle = `${race.subtitle} · target ${formatClock(target)}`;
   built.push({ date: raceDate, s: race, isKey: true, vdot: raceVdot });
+
+  // Hybrid plans: the athlete's gym, Hyrox and CrossFit sessions count towards the running load.
+  adaptToGym(built, opts.custom ?? []);
 
   // ---- Materialise ---------------------------------------------------------
   const weekOf = (date: ISODate) => diffDays(firstMonday, startOfWeek(date)) / 7 + 1;
@@ -504,6 +542,7 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
         isKey: b.isKey,
       };
       if (b.slot) wo.slot = b.slot;
+      if (b.note) wo.note = b.note;
       return wo;
     });
 
@@ -530,6 +569,50 @@ function generateRunPlan(profile: UserProfile, opts: GenerateOptions): TrainingP
     moves,
     eased: [],
   };
+}
+
+/** How many days after a gym session its load still shortens easy runs (the legs work it off in about three). */
+const GYM_WINDOW_DAYS = 3;
+/** A gym session at least this hard (training load) the day before a hard or long run gets a note on that run. */
+const HARD_GYM_LOAD = 45;
+
+/**
+ * Hybrid plans: a gym, Hyrox or CrossFit session adds cardio load, so the easy runs in the three days after
+ * it get shorter by about as many km of easy running as that load, the next run first, none below half its
+ * length or 3 km. The long run and the hard sessions keep their km; a hard gym session the day before one
+ * of them gets a note on it. Runs before the day a session was added never change, so what is done stays done.
+ * The plan is rebuilt whenever a session is added, changed or removed, so the runs always match.
+ */
+function adaptToGym(built: Built[], custom: CustomSession[]): void {
+  const byDate = (a: { date: ISODate }, b: { date: ISODate }) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const cuts = new Map<Built, { km: number; titles: string[] }>();
+  for (const g of custom.filter((x) => x.type === 'gym').sort(byDate)) {
+    const added = addedOn(g) ?? g.date;
+    const from = added > g.date ? added : addDays(g.date, 1);
+    const which = `${WEEKDAY_LONG[weekdayOf(g.date)]}’s ${g.title}`;
+    const next = built.find((b) => (b.isKey || b.s.type === 'long') && b.date === addDays(g.date, 1) && b.date >= from && b.s.type !== 'race');
+    if (next && blocksLoad(g.blocks, next.vdot).load >= HARD_GYM_LOAD) {
+      next.note = `${which} leaves tired legs: take the first km easy, and if the faster parts feel much harder than they should, run them by feel.`;
+    }
+    const runs = built.filter((b) => b.easy && b.date >= from && b.date <= addDays(g.date, GYM_WINDOW_DAYS)).sort(byDate);
+    if (!runs.length) continue;
+    let left = cardioKm(g.blocks, runs[0].vdot);
+    for (const b of runs) {
+      if (left < 0.5) break;
+      const e = b.easy!;
+      const km = Math.max(Math.min(e.km, Math.max(3, roundHalf(e.planned / 2))), roundHalf(e.km - left));
+      if (km >= e.km) continue;
+      left -= e.km - km;
+      const cut = cuts.get(b) ?? { km: 0, titles: [] };
+      cuts.set(b, { km: cut.km + e.km - km, titles: [...new Set([...cut.titles, which])] });
+      e.km = km;
+      b.s = easyRun(e.ctx, km, e.strides);
+    }
+  }
+  for (const [b, c] of cuts) {
+    b.s.subtitle += ' · shorter after gym';
+    b.note = `${c.km} km shorter to make room for ${c.titles.join(' and ')}: its cardio load counts as easy running, so the load of these days stays as planned.`;
+  }
 }
 
 function qualityKinds(goal: GoalDistance, phase: Phase, week: number, count: number): QualityKind[] {

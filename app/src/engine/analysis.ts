@@ -1,10 +1,17 @@
-import type { CompletedActivity, PaceRange, PlannedWorkout, StepResult, WorkoutAnalysis } from './types';
+import type { CompletedActivity, PaceRange, PlannedWorkout, PowerTarget, StepResult, WorkoutAnalysis } from './types';
 import { flattenBlocks } from './workouts';
 
 /** + = slower than the slow end of the range, - = faster than the fast end, 0 = inside. */
 export function paceDeviation(actual: number, target: PaceRange): number {
   if (actual > target.slow) return (actual - target.slow) / target.slow;
   if (actual < target.fast) return -(target.fast - actual) / target.fast;
+  return 0;
+}
+
+/** + = under the power range, - = over it, 0 = inside. */
+export function powerDeviation(actual: number, target: PowerTarget): number {
+  if (actual < target.low) return (target.low - actual) / target.low;
+  if (actual > target.high) return -(actual - target.high) / target.high;
   return 0;
 }
 
@@ -40,7 +47,24 @@ export function analyzeWorkout(w: PlannedWorkout, act: CompletedActivity): Worko
       if (!lap || lap.distanceM < 30 || lap.durationS <= 0) return;
       const pace = lap.durationS / (lap.distanceM / 1000);
       const dev = s.pace ? paceDeviation(pace, s.pace) : 0;
-      steps.push({ label: s.label, role: s.role, target: s.pace, actualPace: pace, distanceM: lap.distanceM, deviation: dev });
+      // Swims against their pace per 100 m, rides against their power (when the lap has it).
+      const other = s.swim
+        ? paceDeviation(pace / 10, s.swim)
+        : s.power && lap.avgPower
+          ? powerDeviation(lap.avgPower, s.power)
+          : 0;
+      steps.push({
+        label: s.label,
+        role: s.role,
+        sport: s.sport,
+        target: s.pace ?? s.swim,
+        actualPace: pace,
+        ...(s.power && { power: s.power }),
+        ...(lap.avgPower && { actualPower: lap.avgPower }),
+        ...(lap.avgHr && { avgHr: lap.avgHr }),
+        distanceM: lap.distanceM,
+        deviation: s.pace ? dev : other,
+      });
       if (!s.pace) return;
       if (s.role === 'work' && s.zone !== 'repetition') {
         wSum += dev * lap.durationS;

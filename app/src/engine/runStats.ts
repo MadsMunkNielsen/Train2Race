@@ -1,7 +1,7 @@
 import type { CompletedActivity } from './types';
 
-// Figures for the run details screen, from the thinned series the watch sync keeps:
-// [distance m, timer s, heart rate | null, elevation m | null].
+// Figures for the session details screen, from the thinned series the watch sync keeps:
+// [distance m, timer s, heart rate | null, elevation m | null, power W | null (rides)].
 
 type Series = NonNullable<CompletedActivity['series']>;
 
@@ -21,30 +21,38 @@ function timeAt(s: Series, d: number): number {
   return d1 === d0 ? t1 : t0 + ((t1 - t0) * (d - d0)) / (d1 - d0);
 }
 
-/** Pace of every whole km, then of the part left over (if 50 m or more). */
-export function kmSplits(s: Series): Split[] {
+/**
+ * Pace (s/km) of every whole split, then of the part left over (if a twentieth of a split or more).
+ * Splits are a km by default (5 km for rides, 100 m for swims); labels are the distance at the split's
+ * end, in km (in m for splits under a km), and the last part's own length.
+ */
+export function kmSplits(s: Series, every = 1000): Split[] {
   const total = s[s.length - 1][0];
+  const unit = every >= 1000 ? 1000 : 1;
   const out: Split[] = [];
   let prev = timeAt(s, 0);
-  for (let km = 1; km * 1000 <= total; km++) {
-    const t = timeAt(s, km * 1000);
-    out.push({ label: String(km), pace: t - prev });
+  for (let n = 1; n * every <= total; n++) {
+    const t = timeAt(s, n * every);
+    out.push({ label: String((n * every) / unit), pace: ((t - prev) * 1000) / every });
     prev = t;
   }
-  const rest = total - out.length * 1000;
-  if (rest >= 50) out.push({ label: (rest / 1000).toFixed(2), pace: ((s[s.length - 1][1] - prev) * 1000) / rest });
+  const rest = total - out.length * every;
+  if (rest >= every / 20) out.push({ label: unit === 1 ? String(Math.round(rest)) : (rest / 1000).toFixed(2), pace: ((s[s.length - 1][1] - prev) * 1000) / rest });
   return out;
 }
 
-/** Pace (s/km) along the run, each point over the last ~200 m so GPS noise doesn't swamp it. Stops show as null. */
-export function paceCurve(s: Series, window = 200): { km: number; pace: number | null }[] {
+/**
+ * Pace (s/km) along the run, each point over the last ~200 m so GPS noise doesn't swamp it. Stops (slower
+ * than `slowest`, 20 min/km; swims pass their own) show as null.
+ */
+export function paceCurve(s: Series, window = 200, slowest = 1200): { km: number; pace: number | null }[] {
   const out: { km: number; pace: number | null }[] = [];
   let j = 0;
   for (let i = 1; i < s.length; i++) {
     while (j < i - 1 && s[i][0] - s[j + 1][0] >= window) j++;
     const dd = s[i][0] - s[j][0];
     const pace = dd > 0 ? ((s[i][1] - s[j][1]) * 1000) / dd : null;
-    out.push({ km: s[i][0] / 1000, pace: pace !== null && pace < 1200 ? pace : null });
+    out.push({ km: s[i][0] / 1000, pace: pace !== null && pace < slowest ? pace : null });
   }
   return out;
 }

@@ -1,5 +1,5 @@
-import type { ReactNode, RefObject } from 'react';
-import { useRef } from 'react';
+import type { ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { create } from 'zustand';
@@ -20,22 +20,27 @@ export const useDragState = create<{ dragging: boolean }>(() => ({ dragging: fal
 
 const HOLD_MS = 220;
 
-export function DragRow({ enabled, lifted, handlers, children }: { enabled: boolean; lifted: boolean; handlers: RefObject<DragHandlers>; children: ReactNode }) {
-  const y = useRef(new Animated.Value(0)).current;
+export function DragRow({ enabled, lifted, handlers, children }: { enabled: boolean; lifted: boolean; handlers: DragHandlers; children: ReactNode }) {
+  const [y] = useState(() => new Animated.Value(0));
+  // The gesture keeps its first callbacks; they call the handlers of the latest render.
+  const latest = useRef(handlers);
+  useEffect(() => {
+    latest.current = handlers;
+  });
   const pan = usePanGesture({
     enabled,
     activateAfterLongPress: HOLD_MS,
     runOnJS: true,
     onActivate: () => {
       useDragState.setState({ dragging: true });
-      handlers.current?.onStart();
+      latest.current.onStart();
     },
     onUpdate: (e) => {
       y.setValue(e.translationY);
-      handlers.current?.onMove(e.translationY);
+      latest.current.onMove(e.translationY);
     },
     onDeactivate: (e) => {
-      handlers.current?.onEnd(e.translationY, e.canceled);
+      latest.current.onEnd(e.translationY, e.canceled);
     },
     onFinalize: () => {
       y.setValue(0);

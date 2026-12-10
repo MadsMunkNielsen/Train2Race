@@ -3,10 +3,21 @@
 The development stages below (drafts 2–3, V4–V6) all lead up to this first version, 0.1.
 
 **In 0.1**
-- **Run details:** tap the "Your run" card of a done session for the route, totals (distance, time, pace, elevation gain, heart rate, cadence, calories), laps against their targets, km splits, and charts of pace, elevation and heart rate with time in heart-rate zones (from your max heart rate). Garmin runs carry the per-second data for this; COROS runs show what COROS sends (totals and laps).
+- **Accounts:** the app opens on Log in / Create account (email and password) and stays signed in on that phone. The plan is saved to the account, so it follows you to another phone. Settings → Account has Log out and Delete account.
+- **Coaches:** Create account → Coach makes a coach account with a username. An athlete enters that username in Settings → Coach (the coach doesn't accept). The coach's app then shows that athlete's plan on every tab, with a switcher under the top bar to change athlete. The coach builds and changes the sessions with the same build tools, and can add any kind of session whatever the athlete's program (runs, rides, swims, bricks and gym, e.g. swims for a hybrid athlete), and sees the workouts the athlete has done. The athlete makes the program first (Running, Ironman or Hybrid → Own program).
+- **Matching by day:** a synced run, ride or swim only completes a session planned for that day (morning or evening session by start time). A run on a rest day shows on Today as "not in your plan" instead of ticking off tomorrow.
+- **Rides in running plans** go on days you don't run (any number of runs, 2 included) and last about twice an easy run, 45 min to 2 h.
+- **Session details for every sport:** a done run, ride, swim or brick shows "Your run / ride / swim / brick" with each step's target next to what you did (pace per km, pace per 100 m, or watts). Tap it for the route, totals, a lap chart (bar width by distance, height by speed or power, the value on the bar and the target band behind it) with a lap table, splits (per km, per 5 km on the bike, per 100 m in the pool), charts of pace or speed, power, elevation and heart rate, and time in heart-rate zones (from your max heart rate, or an estimate from your synced sessions). A brick's ride and run come from the watch as two activities; the session joins them, and the details screen has a Ride / Run switch. Garmin sends the per-second data (power included); COROS sessions get it from each activity's FIT file.
+- **Hybrid plans:** the Calculator has a 1RM tab (weight and reps → estimated one-rep max by Epley, with the weight and reps at 100 % down to 50 %), and the folded Estimated lifts card on Plan shows the lift you pick from its list.
+- **Today** runs This week → Coming up → Your progress → Workout guides.
+- **Gym sessions, set by set:** Begin workout lists every set with the plan's reps and kg filled in. Change them to what you lifted, tick each set off, then Finish workout. The session is marked as done, "Your session" shows the plan next to what you lifted (sets done, volume), and the Lifts progress uses what you actually lifted.
 - The server address is built in (`https://train2race.onrender.com`); Settings no longer asks for it.
 - COROS connects and syncs: sign-in for the regional COROS address with the `mcp.tools` scope, and workouts and activities in COROS's actual formats.
 - Own programs can be rearranged like generated plans.
+- **Your progress on Today:** under This week, a chart of your estimated race time from the start of the plan to now and on to race day, with start → now for 5K to marathon (swim, bike and run for Ironman). Hybrid plans add a Lifts view: each lift's estimated one-rep max over time.
+- **Training load and what it trains:** every session shows its load (Light, Moderate, Hard, Very hard) and the quality it builds, such as aerobic base, lactate threshold, VO₂max, endurance, strength or conditioning.
+- **Gym sessions count in hybrid plans:** the cardio load of a gym, Hyrox or CrossFit session comes off the easy runs in the 3 days after it, and a hard session adds a note to the next day's key run. Add, move or delete a gym session and the following days re-balance.
+- **A real taper:** the hard sessions shrink with the week instead of squeezing the easy runs, and the last long runs come down gradually with a marathon-pace finish.
 
 A Runna-style training plan app for iPhone, for running races and now **Ironman 70.3 and full Ironman**. It has four tabs (**Today**, **Plan**, **Calendar**, **Calculator**), a workout screen that shows only the session layout, two-way sync with **Garmin or COROS** watches, and fine-tuning suggestions when you miss your targets.
 
@@ -115,9 +126,9 @@ Train2Race/
 │       ├── app/          screens (Expo Router): onboarding, (tabs)/index|plan|calendar|calculator, workout/[id], guide/[type], settings
 │       ├── engine/       pure TypeScript training engine + unit tests (triPlan.ts and triSessions.ts for Ironman)
 │       ├── components/   UI building blocks
-│       ├── services/     watch client, sync, and the account (an anonymous device account)
+│       ├── services/     watch client, sync, and the account (email sign-in, plan saved to it)
 │       └── store/        app state (zustand, persisted on device)
-└── server/   Node + TypeScript backend: device accounts, Postgres, Garmin and COROS (OAuth, workout push, activities)
+└── server/   Node + TypeScript backend: email accounts, Postgres, Garmin and COROS (OAuth, workout push, activities)
 ```
 
 React Native is the same stack Runna uses for its iPhone app. You can run this draft on your phone today with Expo Go, with no Mac needed, and build it for the App Store later with EAS.
@@ -134,7 +145,7 @@ React Native is the same stack Runna uses for its iPhone app. You can run this d
    ```
 3. Scan the QR code with the iPhone camera. The app opens in Expo Go.
 4. Go through setup: Running or Ironman, then the race, date and name, level, sessions per week, training days, long days, double days, injury proneness, current volume and longest sessions, bike and swim fitness (Ironman), and current run times.
-5. Connect a watch in **Settings (gear on Today) → Your watch**: pick Garmin or COROS, then Connect. No sign-in: the first connect gives this phone or browser an anonymous account on the server.
+5. Create an account on the first screen, then connect a watch in **Settings (gear on Today) → Your watch**: pick Garmin or COROS, then Connect.
 
 Other commands: `npm test` runs the engine tests, `npm run typecheck`, and `npx expo start --web` opens it in a browser.
 
@@ -192,7 +203,7 @@ iPhone app ──(HTTPS, bearer token)──► Train2Race server ─(OAuth2 PKC
 The server talks to **COROS's official MCP endpoint** (`https://mcp.coros.com/mcp`). This is COROS's self-service developer route, so **no partner application is needed**.
 * **Sign-in:** standard OAuth 2.0. The server discovers COROS's sign-in endpoints, registers itself as a client on first use (scopes `openid mcp.tools offline_access`), then signs the user in with PKCE. `mcp.coros.com` names its regional instance (e.g. `mcpeu.coros.com/mcp`) as the resource, and the server signs in for and calls that address.
 * **Plan → watch:** `createScheduledWorkout` puts the next 7 days of sessions on the COROS calendar, and `updateScheduledWorkout` changes them in place.
-* **Watch → app:** `querySportRecords` (a text list) and `queryActivityLapData` (laps of the workout's steps, distances in cm) fetch runs and rides whenever the app syncs. This route has no webhooks. The app sends its time zone, since COROS gives start times in UTC.
+* **Watch → app:** `querySportRecords` (a text list), `queryActivityLapData` (laps of the workout's steps, distances in cm) and `queryActivityFitFileDownloadUrls` (the FIT file, for the charts) fetch runs and rides whenever the app syncs. This route has no webhooks. The app sends its time zone, since COROS gives start times in UTC.
 * **Formats:** the course layout (`sportType`, `courseName`, `sections` with `sectionType` / `targetType` / `intensityType`) and the activity text follow what the [ai-running-coach](https://github.com/mmornati/ai-running-coach) project read back from a live account. COROS takes running and cycling sessions from apps, not swims.
 
 **Limits of this route:**
@@ -239,7 +250,7 @@ Garmin's official API needs a server for two reasons. The token exchange require
 ### Accounts and database
 * **Database:** set `DATABASE_URL` to a Postgres server (Fly, Render, Railway, Neon, Supabase, RDS…), or leave it unset to use the embedded Postgres in `DATA_DIR` (default `./data/pg`). Migrations live in `server/src/db/migrations.ts` and run when the server starts.
 * **Tokens:** set `TOKEN_ENCRYPTION_KEY` to any long random string, so Garmin, COROS and Apple tokens are encrypted in the database. Keep it safe: without it, users must connect their watches again.
-* **Accounts:** each phone or browser gets an anonymous device account when it first connects a watch (`POST /v1/auth/device`); its session token is the only key. The plan never leaves the device. Clearing the app's data means connecting the watch again.
+* **Accounts:** email and password (`/v1/auth/signup`, `/v1/auth/login`), scrypt-hashed. The account holds the watch connection, synced activities and the plan (`/v1/state`). Device accounts from before keep working and become (or merge into) the email account on sign-up or log-in.
 * **From the draft's JSON file:** `npm run db:import-json -- ./data/db.json`. Device accounts keep their ids and tokens, so installed apps stay signed in.
 * **Sign in with Apple** (older installs only; the app no longer asks for it, but their sessions keep working):
   1. Enable the *Sign in with Apple* capability for your App ID. `app.json` already has `usesAppleSignIn` and the plugin, so EAS adds the entitlement.
@@ -251,7 +262,11 @@ Garmin's official API needs a server for two reasons. The token exchange require
 ### Server API (used by the app)
 | Method | Path | |
 |---|---|---|
-| POST | `/v1/auth/device` | new anonymous device account → `{ token, user }` |
+| POST | `/v1/auth/signup` | `{ email, password, username? }` → `{ token, user }`. A `username` makes a coach account. A device account's token in `Authorization` becomes this account. |
+| POST | `/v1/auth/login` | `{ email, password }` → `{ token, user }` (401 wrong, 429 after 10 wrong in 15 min). A device account's token in `Authorization` is merged in. |
+| GET / PUT | `/v1/state` | the app's saved plan and progress: `{ data, updatedAt }` / `{ data, base }` → `{ updatedAt }`. With `base` (the `updatedAt` last seen, `null` for none) it saves only if nobody saved since, otherwise 409 `{ current: { data, updatedAt } }`. `?client=<athlete id>`: a coach reads an athlete's, and saves only its `planInput`. |
+| PUT / DELETE | `/v1/account/coach` | `{ username }`: make that coach account your coach (404 if none) / remove your coach → `{ user }` |
+| GET | `/v1/coach/clients` | coach accounts: the athletes who named you → `{ clients: [{ id, email, name }] }` |
 | POST | `/v1/auth/apple/nonce` | one-time nonce for the next Apple sign-in → `{ nonce }` (older installs) |
 | POST | `/v1/auth/apple` | `{ identityToken, nonce, authorizationCode?, fullName?, email? }` → `{ token, user }`. A device account's token in `Authorization` is upgraded or merged. |
 | GET | `/v1/me` | `{ user }` |
@@ -262,14 +277,14 @@ Garmin's official API needs a server for two reasons. The token exchange require
 | POST | `/v1/watch/{garmin\|coros}/connect` | `{ appRedirectUri }` (an app scheme, or a URL on a `CORS_ORIGINS` origin) → `{ authorizeUrl }` |
 | DELETE | `/v1/watch/{garmin\|coros}` | disconnect |
 | PUT / DELETE | `/v1/watch/{garmin\|coros}/workouts/:id` | create/replace or remove a scheduled workout → `{ externalId, scheduleId, note? }` |
-| GET | `/v1/activities?since=YYYY-MM-DD` | runs, rides and swims from both platforms, with laps and `sport` |
+| GET | `/v1/activities?since=YYYY-MM-DD` | runs, rides and swims from both platforms, with laps and `sport` (`&client=` for a coach's athlete) |
 
 ---
 
 ## 4. What's verified, and what isn't yet
 
 **Verified here**
-* App: 77 unit tests. They cover:
+* App: 113 unit tests. They cover:
   * paces vs the Daniels tables, forgiving time and km parsing, scheduling rules, and every goal × runs × risk combination;
   * weekly-km start, the 90-day longest-run rule, levels, double days, session variety and no hills;
   * race on any weekday, far-away races, km-only steps, rearranging, race estimates, adjustments, matching and fine-tuning triggers;
@@ -277,8 +292,10 @@ Garmin's official API needs a server for two reasons. The token exchange require
   * heart-rate ranges from max heart rate (and which zones keep pace), kept through fine-tuning, and on Ironman runs and bricks;
   * the app's device-account flow against a fake server: first use, an existing session, an ended session, an unreachable server and account deletion;
   * easier sessions: fewer reps and +5 s/km for intervals, shorter long runs renamed, a time trial turned into an easy run, the race left alone, rides at 5 % less power in 5 W steps, and the easier version kept through moves and fine-tuning;
-  * the treadmill version (times at pace, speeds), per-sport km of a brick, and ticked-off sessions not counting as missed.
-* Server: 43 tests, run both on the embedded Postgres and on a real Postgres 17 server through `pg`.
+  * the treadmill version (times at pace, speeds), per-sport km of a brick, and ticked-off sessions not counting as missed;
+  * a brick's ride and run joined into one session, each step judged in its own sport (watts for rides, pace per 100 m for swims), splits per 5 km and per 100 m, and logged gym sets feeding the lift progress;
+  * training load and what each session trains, bricks built in Add session, easy runs shortened by a gym session's cardio load in hybrid plans, and a taper that shrinks the hard sessions instead of the easy runs.
+* Server: 53 tests (power per lap and in the charts included), run both on the embedded Postgres and on a real Postgres 17 server through `pg`.
   * Sign in with Apple against a fake Apple (its own signing keys): valid tokens, replayed nonces, wrong audience or issuer, expired tokens, nonce mismatches, unknown keys, Apple rotating its keys, device-account upgrade and merge, sign-out, refresh-token exchange with an ES256 client secret, revoke on account deletion.
   * Database: migrations run once (also with four servers starting together), data survives restarts, tokens are encrypted at rest, JSON import.
   * Fake Garmin: PKCE handshake, workout mapping, push/replace, token refresh, webhooks → laps, deregistration.

@@ -74,11 +74,14 @@ export function workoutHash(w: PlannedWorkout): string {
 
 export type WatchSyncState = 'synced' | 'outdated' | 'notSynced' | 'error';
 
+/** Gym sessions stay in the app (no watch format for them yet). */
+const onWatch = (w: PlannedWorkout) => w.type !== 'gym';
+
 /** Watch calendar state of a workout; undefined when no watch is connected. */
 export function useWatchSyncState(w: PlannedWorkout | undefined): WatchSyncState | undefined {
   const rec = useAppStore((s) => (w ? s.watch.records[w.id] : undefined));
   const connected = useAppStore((s) => s.watch.connected);
-  if (!w || !connected) return undefined;
+  if (!w || !connected || !onWatch(w)) return undefined;
   if (!rec) return 'notSynced';
   if (rec.error) return 'error';
   return rec.hash === workoutHash(w) ? 'synced' : 'outdated';
@@ -114,8 +117,8 @@ async function pushUpcoming(client: WatchClient): Promise<{ pushed: number; dele
   const today = todayISO();
   const end = addDays(today, PUSH_WINDOW_DAYS - 1);
   // Skipped sessions, and sessions ticked off by hand, leave the watch calendar.
-  const off = (id: string) => !!skipped[id] || !!done[id];
-  const upcoming = plan.workouts.filter((w) => w.date >= today && w.date <= end && !off(w.id));
+  const off = (w: PlannedWorkout) => !!skipped[w.id] || !!done[w.id] || !onWatch(w);
+  const upcoming = plan.workouts.filter((w) => w.date >= today && w.date <= end && !off(w));
   let pushed = 0;
   for (const w of upcoming) {
     const rec = watch.records[w.id];
@@ -125,7 +128,7 @@ async function pushUpcoming(client: WatchClient): Promise<{ pushed: number; dele
   }
   // Remove sessions that disappeared from the plan, were skipped, or were ticked off by hand.
   let deleted = 0;
-  const ids = new Set(plan.workouts.filter((w) => !off(w.id)).map((w) => w.id));
+  const ids = new Set(plan.workouts.filter((w) => !off(w)).map((w) => w.id));
   for (const [id, rec] of Object.entries(useAppStore.getState().watch.records)) {
     if (!ids.has(id) && rec.date >= today) {
       // A session that never reached the watch only needs forgetting.
@@ -148,7 +151,8 @@ export interface SyncSummary {
 /** Pull new runs from the watch, then push upcoming sessions. Safe to call often. */
 export async function syncWatch(): Promise<SyncSummary> {
   const state = useAppStore.getState();
-  if (!state.plan || !state.watch.connected || useSyncStore.getState().syncing) {
+  // A coach's phone shows an athlete's plan: only the athlete's own phone talks to their watch.
+  if (!state.plan || !state.watch.connected || state.account?.username || useSyncStore.getState().syncing) {
     return { pulled: 0, pushed: 0, deleted: 0 };
   }
   useSyncStore.setState({ syncing: true });
@@ -165,12 +169,9 @@ export async function syncWatch(): Promise<SyncSummary> {
     return { pulled, pushed, deleted };
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) {
-      // The session ended (e.g. the account was deleted): connect again from Settings.
-      useAppStore.getState().setWatch({
-        account: undefined,
-        connected: false,
-        lastError: 'Your watch connection ended. Connect it again in Settings.',
-      });
+      // The session ended (signed out or the account deleted on another phone): sign in again.
+      useAppStore.setState({ account: undefined });
+      useAppStore.getState().setWatch({ lastError: 'You were signed out. Log in again.' });
     } else {
       useAppStore.getState().setWatch({ lastError: e instanceof Error ? e.message : String(e) });
     }

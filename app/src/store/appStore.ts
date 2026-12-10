@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { create } from 'zustand';
-import type { Account } from '@/services/account/flow';
+import type { Account, Client } from '@/services/account/flow';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import {
   addDays,
@@ -10,9 +10,14 @@ import {
   diffDays,
   generatePlan,
   copySessions,
+  demoGym,
+  demoStartDate,
+  liftedSteps,
+  simulateHistory,
   moveCustomSession,
   matchActivities,
   todayISO,
+  unmatchedByDate,
   withMoves,
   withEased,
   workoutStatus,
@@ -20,6 +25,7 @@ import {
 import type { WatchProvider } from '@/services/watch/types';
 import type {
   CustomSession,
+  GymLog,
   CompletedActivity,
   ISODate,
   PlanAdjustment,
@@ -28,6 +34,7 @@ import type {
   Suggestion,
   TrainingPlan,
   UserProfile,
+  WorkoutBlock,
   WorkoutStatus,
 } from '@/engine';
 
@@ -47,8 +54,6 @@ export interface WatchState {
   /** Which watch platform: Garmin Connect or COROS. */
   provider: WatchProvider;
   serverUrl: string;
-  /** This phone's account on the Train2Race server, made when a watch is first connected. */
-  account?: Account;
   connected: boolean;
   lastSyncAt?: string;
   lastError?: string;
@@ -57,7 +62,7 @@ export interface WatchState {
 }
 
 /** What we persist to rebuild the plan. The plan itself is derived (deterministic). */
-interface PlanInput {
+export interface PlanInput {
   profile: UserProfile;
   adjustments: PlanAdjustment[];
   moves: PlanMoves;
@@ -69,6 +74,13 @@ interface PlanInput {
 }
 
 interface AppState {
+  /** Who is signed in on this phone (the session token itself is in the keychain). */
+  account?: Account;
+  /** Coach accounts: the athletes, and the one whose plan the app shows (all screens show it). */
+  clients: Client[];
+  client?: string;
+  /** When the server last held the same plan as this phone (its updatedAt, from the last save or load). */
+  stateAt?: string;
   planInput?: PlanInput;
   plan?: TrainingPlan;
   activities: CompletedActivity[];
@@ -77,19 +89,26 @@ interface AppState {
   done: Record<string, boolean>;
   /** Sessions to do indoors: rides on a trainer, runs on a treadmill (minutes instead of km, sent to the watch that way). */
   indoor: Record<string, boolean>;
+  /** Gym sessions: the sets the athlete logged (what they lifted), by session. */
+  gymLog: Record<string, GymLog>;
   suggestions: Suggestion[];
   watch: WatchState;
   /** Light, dark, or follow the phone. */
   appearance: Appearance;
+  /** The lift the folded "Estimated lifts" card shows (lower case); the most-trained lift when unset. */
+  shownLift?: string;
 
   createPlan(profile: UserProfile): void;
   setAppearance(a: Appearance): void;
+  setShownLift(name: string): void;
   resetPlan(): void;
   setSkipped(workoutId: string, skipped: boolean): void;
   setDone(workoutId: string, done: boolean): void;
   /** "Not feeling 100% today": swap in an easier version of the session, or go back to the full one. */
   setEased(workoutId: string, eased: boolean): void;
   setIndoor(workoutId: string, indoor: boolean): void;
+  /** Saves what was lifted in a gym session and ticks it off. */
+  finishGym(workoutId: string, log: GymLog): void;
   ingestActivities(acts: CompletedActivity[]): void;
   acceptSuggestion(id: string): void;
   dismissSuggestion(id: string): void;
@@ -109,10 +128,71 @@ interface AppState {
   copyWeek(fromMonday: ISODate, toMonday: ISODate): void;
 }
 
-/** The Train2Race server. Fixed: the app never asks for it. */
-export const SERVER_URL = 'https://train2race.onrender.com';
+/** The Train2Race server. Fixed: the app never asks for it (EXPO_PUBLIC_SERVER_URL points a dev build at a local server). */
+export const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'https://train2race.onrender.com';
 
 export type Appearance = 'system' | 'light' | 'dark';
+
+/** The plan, rebuilt from what is stored (generation is deterministic). */
+const buildPlan = (i: PlanInput) =>
+  generatePlan(i.profile, { adjustments: i.adjustments, moves: i.moves ?? {}, createdAt: i.createdAt, eased: i.eased ?? [], custom: i.custom });
+
+/** What an account keeps on the server: the plan and progress. Activities come from the watch again. */
+export interface SyncedState {
+  planInput?: PlanInput;
+  skipped: Record<string, boolean>;
+  done: Record<string, boolean>;
+  indoor: Record<string, boolean>;
+  /** Missing in saves from before gym logging. */
+  gymLog?: Record<string, GymLog>;
+  suggestions: Suggestion[];
+  watch: Pick<WatchState, 'provider' | 'connected' | 'autoSync' | 'records'>;
+}
+
+export function syncedState(s: AppState = useAppStore.getState()): SyncedState {
+  const { provider, connected, autoSync, records } = s.watch;
+  return { planInput: s.planInput, skipped: s.skipped, done: s.done, indoor: s.indoor, gymLog: s.gymLog, suggestions: s.suggestions, watch: { provider, connected, autoSync, records } };
+}
+
+/**
+ * Replaces this phone's plan and progress with an account's (after signing in, a change on another
+ * phone, or a coach picking an athlete; null: nothing saved yet). A coach's phone keeps its own
+ * watch settings: the athlete's watch is theirs.
+ */
+export function applySyncedState(d: SyncedState | null, stateAt: string | undefined) {
+  const { watch, account } = useAppStore.getState();
+  useAppStore.setState({
+    stateAt,
+    planInput: d?.planInput,
+    plan: d?.planInput ? buildPlan(d.planInput) : undefined,
+    skipped: d?.skipped ?? {},
+    done: d?.done ?? {},
+    indoor: d?.indoor ?? {},
+    gymLog: d?.gymLog ?? {},
+    suggestions: d?.suggestions ?? [],
+    watch: account?.username || !d ? watch : { ...watch, ...d.watch, lastSyncAt: undefined, lastError: undefined },
+  });
+}
+
+/** Signing out: nothing of the account stays on the phone. */
+export function clearAccountData() {
+  const { watch } = useAppStore.getState();
+  useAppStore.setState({
+    account: undefined,
+    clients: [],
+    client: undefined,
+    stateAt: undefined,
+    planInput: undefined,
+    plan: undefined,
+    activities: [],
+    skipped: {},
+    done: {},
+    indoor: {},
+    gymLog: {},
+    suggestions: [],
+    watch: { ...watch, connected: false, records: {}, lastSyncAt: undefined, lastError: undefined },
+  });
+}
 
 /** Own programs: stores the built sessions and rebuilds the plan from them. */
 function setCustom(custom: CustomSession[]) {
@@ -125,10 +205,12 @@ function setCustom(custom: CustomSession[]) {
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
+      clients: [],
       activities: [],
       skipped: {},
       done: {},
       indoor: {},
+      gymLog: {},
       suggestions: [],
       watch: { provider: 'garmin', serverUrl: SERVER_URL, connected: false, autoSync: true, records: {} },
       appearance: 'system',
@@ -137,18 +219,32 @@ export const useAppStore = create<AppState>()(
         set({ appearance });
       },
 
+      setShownLift(name) {
+        set({ shownLift: name.trim().toLowerCase() });
+      },
+
       createPlan(profile) {
         const createdAt = new Date().toISOString();
-        // Editing an own program's setup keeps the sessions built so far.
-        const custom = profile.own && get().planInput?.profile.own ? get().planInput?.custom ?? [] : profile.own ? [] : undefined;
+        // Changing the setup keeps the sessions built or added so far (an own program's, or a hybrid
+        // plan's gym sessions), unless it switches between an own program and a generated plan.
+        const prev = get().planInput;
+        let custom = prev && !!prev.profile.own === !!profile.own ? prev.custom ?? (profile.own ? [] : undefined) : profile.own ? [] : undefined;
+        // EXPO_PUBLIC_DEMO_DONE=1 (development only): the plan started three weeks ago and its past
+        // sessions come with made-up watch data, to see completed sessions. Hybrid plans also get three
+        // logged Strength sessions, for "Your session" and the lift progress.
+        const demo = __DEV__ && process.env.EXPO_PUBLIC_DEMO_DONE === '1';
+        if (demo) profile = { ...profile, startDate: demoStartDate(todayISO()) };
+        const gym = demo && profile.program === 'hybrid' ? demoGym(profile, todayISO()) : undefined;
+        if (gym) custom = [...(custom ?? []), ...gym.custom];
         const plan = generatePlan(profile, { createdAt, custom });
         set({
           planInput: { profile: plan.profile, adjustments: [], moves: {}, createdAt, custom },
           plan,
-          activities: [],
+          activities: demo ? simulateHistory(plan, todayISO()) : [],
           skipped: {},
-          done: {},
+          done: gym ? Object.fromEntries(gym.custom.map((c) => [c.id, true])) : {},
           indoor: {},
+          gymLog: gym?.log ?? {},
           suggestions: [],
           watch: { ...get().watch, records: {} },
         });
@@ -176,6 +272,7 @@ export const useAppStore = create<AppState>()(
           skipped: {},
           done: {},
           indoor: {},
+          gymLog: {},
           suggestions: [],
           watch: { ...get().watch, records: {} },
         });
@@ -186,6 +283,11 @@ export const useAppStore = create<AppState>()(
         if (indoor) next[workoutId] = true;
         else delete next[workoutId];
         set({ indoor: next });
+      },
+
+      finishGym(workoutId, log) {
+        set({ gymLog: { ...get().gymLog, [workoutId]: log } });
+        get().setDone(workoutId, true);
       },
 
       setSkipped(workoutId, skipped) {
@@ -219,8 +321,9 @@ export const useAppStore = create<AppState>()(
         for (const a of acts) byId.set(a.id, a);
         const activities = [...byId.values()].sort((a, b) => a.startTime.localeCompare(b.startTime));
         let suggestions = get().suggestions;
-        // Own programs get no fine-tuning: it works by rebuilding a generated plan.
-        if (plan && !plan.profile.own) {
+        // Own programs get no fine-tuning: it works by rebuilding a generated plan. A coach's phone
+        // leaves fine-tuning to the athlete.
+        if (plan && !plan.profile.own && !get().account?.username) {
           const fresh = computeSuggestions({
             plan,
             activities,
@@ -311,14 +414,20 @@ export const useAppStore = create<AppState>()(
       name: 'runplan-state-v3',
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (s) => ({
+        account: s.account,
+        clients: s.clients,
+        client: s.client,
+        stateAt: s.stateAt,
         planInput: s.planInput,
         activities: s.activities,
         skipped: s.skipped,
         done: s.done,
         indoor: s.indoor,
+        gymLog: s.gymLog,
         suggestions: s.suggestions,
         watch: s.watch,
         appearance: s.appearance,
+        shownLift: s.shownLift,
       }),
       // The plan is regenerated from its inputs; generation is deterministic.
       merge: (persisted, current) => {
@@ -328,15 +437,9 @@ export const useAppStore = create<AppState>()(
         // The demo watch is gone: a demo "connection" and its records go with it.
         const demo = (p.watch as { mode?: string } | undefined)?.mode === 'demo';
         if (p.watch) merged.watch = { ...p.watch, serverUrl: SERVER_URL, ...(demo ? { connected: false, records: {}, lastSyncAt: undefined } : {}) };
-        if (p.planInput) {
-          merged.plan = generatePlan(p.planInput.profile, {
-            adjustments: p.planInput.adjustments,
-            moves: p.planInput.moves ?? {},
-            createdAt: p.planInput.createdAt,
-            eased: p.planInput.eased ?? [],
-            custom: p.planInput.custom,
-          });
-        }
+        // Before email accounts the account sat under watch; those installs sign in once (their plan is kept).
+        delete (merged.watch as { account?: unknown }).account;
+        if (p.planInput) merged.plan = buildPlan(p.planInput);
         return merged;
       },
     },
@@ -344,13 +447,7 @@ export const useAppStore = create<AppState>()(
 );
 
 export function useHydrated(): boolean {
-  const [hydrated, setHydrated] = useState(useAppStore.persist.hasHydrated());
-  useEffect(() => {
-    const unsub = useAppStore.persist.onFinishHydration(() => setHydrated(true));
-    setHydrated(useAppStore.persist.hasHydrated());
-    return unsub;
-  }, []);
-  return hydrated;
+  return useSyncExternalStore(useAppStore.persist.onFinishHydration, useAppStore.persist.hasHydrated);
 }
 
 export interface PlanView {
@@ -364,6 +461,10 @@ export interface PlanView {
   workoutOn(date: ISODate): PlannedWorkout | undefined;
   /** All sessions on a date, morning first. */
   workoutsOn(date: ISODate): PlannedWorkout[];
+  /** Synced runs, rides and swims on a date that are not part of the plan (shown grey). */
+  extrasOn(date: ISODate): CompletedActivity[];
+  /** Done gym sessions as they were done: logged sets with what was lifted, else the planned sets. */
+  liftSessions: { date: ISODate; blocks: WorkoutBlock[] }[];
 }
 
 /** Plan plus derived completion status. Returns undefined when there is no plan. */
@@ -372,20 +473,27 @@ export function usePlanView(): PlanView | undefined {
   const activities = useAppStore((s) => s.activities);
   const skipped = useAppStore((s) => s.skipped);
   const done = useAppStore((s) => s.done);
+  const gymLog = useAppStore((s) => s.gymLog);
   const today = todayISO();
   return useMemo(() => {
     if (!plan) return undefined;
     const matches = matchActivities(plan.workouts, activities);
+    const extras = unmatchedByDate(activities, matches);
     const byDate = new Map<ISODate, PlannedWorkout[]>();
     for (const w of plan.workouts) byDate.set(w.date, [...(byDate.get(w.date) ?? []), w]);
+    const statusOf = (w: PlannedWorkout) => workoutStatus(w, matches.has(w.id) || !!done[w.id], !!skipped[w.id], today);
     return {
       plan,
       today,
       matches,
-      statusOf: (w) => workoutStatus(w, matches.has(w.id) || !!done[w.id], !!skipped[w.id], today),
+      statusOf,
       doneByHand: (w) => !matches.has(w.id) && !!done[w.id],
       workoutOn: (date) => byDate.get(date)?.find((w) => w.slot !== 'pm'),
       workoutsOn: (date) => byDate.get(date) ?? [],
+      extrasOn: (date) => extras.get(date) ?? [],
+      liftSessions: plan.workouts
+        .filter((w) => w.type === 'gym' && statusOf(w) === 'completed')
+        .map((w) => ({ date: w.date, blocks: gymLog[w.id] ? liftedSteps(w.blocks, gymLog[w.id]) : w.blocks })),
     };
-  }, [plan, activities, skipped, done, today]);
+  }, [plan, activities, skipped, done, gymLog, today]);
 }

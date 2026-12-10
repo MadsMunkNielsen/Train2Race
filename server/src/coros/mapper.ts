@@ -150,7 +150,13 @@ export function parseSportRecords(text: string, utcOffsetMin = 0): CorosRecord[]
 export function lapsFromCoros(result: any): ActivityLap[] | undefined {
   const group = (result?.lapGroups ?? []).find((g: any) => Number(g?.type) === 2);
   const laps = (group?.laps ?? [])
-    .map((l: any) => ({ distanceM: Math.round((Number(l.distance) || 0) / 100), durationS: Math.round(Number(l.time) || 0), avgHr: l.avgHr || undefined }))
+    // ponytail: avgPower is the field name we expect; check it with `coros:schema` on a ride with a power meter.
+    .map((l: any) => ({
+      distanceM: Math.round((Number(l.distance) || 0) / 100),
+      durationS: Math.round(Number(l.time) || 0),
+      avgHr: l.avgHr || undefined,
+      ...(Number(l.avgPower) > 0 && { avgPower: Math.round(Number(l.avgPower)) }),
+    }))
     .filter((l: ActivityLap) => l.durationS > 0);
   return laps.length >= 2 ? laps : undefined;
 }

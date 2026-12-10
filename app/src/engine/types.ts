@@ -20,13 +20,14 @@ export interface RaceResult {
   timeSec: number;
 }
 
-/** What the plan is for: a running race or an Ironman triathlon. */
-export type Program = 'run' | 'tri';
+/** What the plan is for: a running race, an Ironman triathlon, or hybrid (a running plan plus the athlete's own gym, Hyrox or CrossFit sessions). */
+export type Program = 'run' | 'tri' | 'hybrid';
 
 /** Ironman 70.3 (1.9 km swim, 90 km bike, 21.1 km run) or full Ironman (3.8 / 180 / 42.2). */
 export type TriDistance = 'im703' | 'im';
 
-export type Sport = 'run' | 'bike' | 'swim';
+/** 'gym': the athlete's own gym, Hyrox or CrossFit session (hybrid programs). Never sent to the watch or matched to activities. */
+export type Sport = 'run' | 'bike' | 'swim' | 'gym';
 
 /** Setup answers for an Ironman plan. Runs use the running fields of the profile. */
 export interface TriSetup {
@@ -102,14 +103,13 @@ export interface CustomSession {
   blocks: WorkoutBlock[];
 }
 
-/** Rides that take the place of easy runs in a running plan. */
+/** Easy rides in a running plan: on days without a run, or in place of easy runs when there are none. */
 export interface CrossRides {
-  /** Easy runs a week that become rides (1 or 2). Weeks with fewer easy runs swap what they have. */
+  /** Rides a week (1 or 2). */
   perWeek: number;
   /** Usual easy-ride speed, km/h: sets the ride's distance. */
   rideSpeed: number;
-  /** What the athlete rides now: km per week, and the longest ride of the last 90 days. Rides grow from here. */
-  weeklyKm: number;
+  /** Longest ride of the last 90 days: rides grow from here. */
   longestKm: number;
   /** Rides get endurance watts when the FTP is known, otherwise they are ridden by feel. */
   ftp?: number;
@@ -130,6 +130,8 @@ export type WorkoutType =
   | 'bike'
   /** A ride straight into a run, as on race day. */
   | 'brick'
+  /** Gym, Hyrox or CrossFit: built by the athlete in hybrid programs. */
+  | 'gym'
   | 'race';
 
 /** What the step is for. Drives Garmin intensity and how compliance is judged. */
@@ -168,7 +170,9 @@ export type Zone =
   | 'sRace'
   | 'sDrill'
   /** Rest at the wall (swim) or between legs, on a timer. */
-  | 'rest';
+  | 'rest'
+  /** A gym exercise or station: by reps, time or distance, no target. */
+  | 'gym';
 
 /**
  * Pace in seconds per km. `target` is the single pace shown to the runner;
@@ -182,7 +186,9 @@ export interface PaceRange {
 
 export type StepDuration =
   | { kind: 'distance'; meters: number }
-  | { kind: 'time'; seconds: number };
+  | { kind: 'time'; seconds: number }
+  /** Gym exercises only. */
+  | { kind: 'reps'; reps: number };
 
 /** Power target in watts: one target shown, low/high (±3 %) for the watch. */
 export interface PowerTarget {
@@ -216,8 +222,10 @@ export interface WorkoutStep {
   power?: PowerTarget;
   /** Swim pace target. */
   swim?: SwimPace;
-  /** Expected seconds per km, for time estimates of bike and swim steps. */
+  /** Expected seconds per km, for time estimates of bike, swim and gym distance steps. */
   estPace?: number;
+  /** Gym exercises: load in kg. */
+  weightKg?: number;
 }
 
 export interface RepeatBlock {
@@ -246,6 +254,8 @@ export interface PlannedWorkout {
   isKey: boolean;
   /** Made easier because the athlete isn't feeling 100% today. */
   eased?: { note: string };
+  /** Why the plan changed this session (hybrid plans: shortened to make room for a gym session's load). */
+  note?: string;
 }
 
 export interface PlanWeek {
@@ -292,6 +302,8 @@ export interface ActivityLap {
   distanceM: number;
   durationS: number;
   avgHr?: number;
+  /** Average power, W (rides with a power meter). */
+  avgPower?: number;
 }
 
 export interface CompletedActivity {
@@ -311,8 +323,11 @@ export interface CompletedActivity {
   device?: string;
   /** GPS track as [lat, lon], thinned to about 150 points; absent for indoor sessions. */
   route?: [number, number][];
-  /** Through the activity, thinned to about 300 points: [distance m, timer s, heart rate | null, elevation m | null]. */
-  series?: [number, number, number | null, number | null][];
+  /**
+   * Through the activity, thinned to about 300 points: [distance m, timer s, heart rate | null, elevation m | null],
+   * then power W | null on rides with a power meter.
+   */
+  series?: [number, number, number | null, number | null, (number | null)?][];
   /** Total climb, m. */
   elevationGainM?: number;
   /** Active kilocalories. */
@@ -323,6 +338,8 @@ export interface CompletedActivity {
   maxSpeed?: number;
   /** One lap per executed workout step when the run was a structured Garmin workout. */
   laps?: ActivityLap[];
+  /** A brick or race day: the separate activities (ride, run…) this one joins, in time order. Set by matching. */
+  legs?: CompletedActivity[];
 }
 
 export type WorkoutStatus = 'planned' | 'today' | 'completed' | 'missed' | 'skipped';
@@ -330,11 +347,19 @@ export type WorkoutStatus = 'planned' | 'today' | 'completed' | 'missed' | 'skip
 export interface StepResult {
   label: string;
   role: StepRole;
+  /** 'run' when missing. */
+  sport?: Sport;
+  /** Run: pace in s/km. Swim: pace in s/100 m. */
   target?: PaceRange;
   actualPace: number; // sec/km
+  /** Rides: the power target, and the lap's average power when a power meter recorded it. */
+  power?: PowerTarget;
+  actualPower?: number;
+  /** The lap's average heart rate. */
+  avgHr?: number;
   /** Distance actually covered in the step (its lap). */
   distanceM: number;
-  /** + = slower than the slow end of target, - = faster than the fast end, 0 = in range. */
+  /** + = slower (or weaker) than the target range, - = faster (or harder), 0 = in range. */
   deviation: number;
 }
 

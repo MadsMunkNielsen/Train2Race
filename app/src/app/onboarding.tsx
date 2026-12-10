@@ -44,13 +44,15 @@ import {
   SWIM_M,
   cssFrom,
   growthCap,
-  parsePace,
   parseSwimPace,
   startOfWeek,
   swimPaceFor,
   triEstimate,
   triRunPace,
   wattsFor,
+  RIDE_FLOOR_KM,
+  RIDE_MAX_MIN,
+  RIDE_MIN_MIN,
   RIDE_SWIM_PERIOD_DAYS,
 } from '@/engine';
 import type { GoalDistance, InjuryRisk, Level, Program, TriDistance, UserProfile, Weekday } from '@/engine';
@@ -116,10 +118,8 @@ export default function OnboardingScreen() {
   const [longRideDay, setLongRideDay] = useState<Weekday>(existing?.tri?.longRideDay ?? 5);
   const [swimWeekly, setSwimWeekly] = useState(existing?.tri ? String(existing.tri.swimWeeklyM) : '');
   const [longestSwim, setLongestSwim] = useState(existing?.tri ? String(existing.tri.longestSwimM) : '');
-  // Like FTP and ride speed, current riding is shared by Ironman plans and the rides of a running plan.
-  const [bikeWeekly, setBikeWeekly] = useState(
-    existing?.tri ? String(existing.tri.bikeWeeklyKm) : existing?.crossRides ? String(existing.crossRides.weeklyKm) : '',
-  );
+  const [bikeWeekly, setBikeWeekly] = useState(existing?.tri ? String(existing.tri.bikeWeeklyKm) : '');
+  // Like FTP and ride speed, the longest ride is shared by Ironman plans and the rides of a running plan.
   const [longestRide, setLongestRide] = useState(
     existing?.tri ? String(existing.tri.longestRideKm) : existing?.crossRides ? String(existing.crossRides.longestKm) : '',
   );
@@ -182,8 +182,8 @@ export default function OnboardingScreen() {
   const speed = num(speedText);
   const swimPace = parseSwimPace(swimPaceText);
   const sessions = swims + bikes + triRuns;
-  // Rides swap easy runs: with 3 runs a week there is one easy run, with 4 or more there are two.
-  const maxRides = Math.max(0, Math.min(2, runs - 2));
+  // Rides go on days without a run, or swap easy runs (one with 3 runs a week, two with 4 or more).
+  const maxRides = Math.min(2, Math.max(0, days.length - runs) + Math.max(0, runs - 2));
   const crossRides = Math.min(rides, maxRides);
   const doublesNeeded = Math.max(0, sessions - days.length);
 
@@ -222,8 +222,8 @@ export default function OnboardingScreen() {
       availableDays: [...days].sort((a, b) => a - b),
       longRunDay: longDay,
       crossRides:
-        program === 'run' && !own && crossRides > 0
-          ? { perWeek: crossRides, rideSpeed: speed ?? NaN, weeklyKm: bikeW ?? NaN, longestKm: rideL ?? NaN, ...(ftp !== undefined && { ftp }) }
+        program !== 'tri' && !own && crossRides > 0
+          ? { perWeek: crossRides, rideSpeed: speed ?? NaN, longestKm: rideL ?? NaN, ...(ftp !== undefined && { ftp }) }
           : undefined,
       injuryRisk: risk,
       level,
@@ -289,6 +289,24 @@ export default function OnboardingScreen() {
             <Text style={styles.choiceBig}>Ironman</Text>
           </View>
           <Txt v="small">Ironman 70.3 or full Ironman: swim, bike and run</Txt>
+        </Choice>
+        <Choice
+          selected={program === 'hybrid'}
+          onPress={() => {
+            setProgram('hybrid');
+            if (!dateTouched) {
+              const d = defaultRaceDate(goal, today, longDay);
+              setRaceDate(d);
+              setCalMonth(startOfMonth(d));
+            }
+          }}
+        >
+          <View style={styles.programRow}>
+            <Icon name="run" size={28} color={C.ink} />
+            <Icon name="dumbbell" size={28} color={C.ink} />
+            <Text style={styles.choiceBig}>Hybrid</Text>
+          </View>
+          <Txt v="small">A running plan plus your own gym, Hyrox or CrossFit sessions</Txt>
         </Choice>
       </View>
     ),
@@ -560,9 +578,11 @@ export default function OnboardingScreen() {
         </Card>
   );
 
+  const hybrid = program === 'hybrid';
   const runSteps = [
     {
-      title: 'Which race?',
+      title: hybrid ? 'Which race is your running plan for?' : 'Which race?',
+      subtitle: hybrid ? 'The app plans your running. You add your own gym, Hyrox or CrossFit sessions, or build everything yourself.' : undefined,
       ok: true,
       body: (
         <View style={{ gap: S.sm }}>
@@ -586,7 +606,7 @@ export default function OnboardingScreen() {
           ))}
           <Choice selected={own} onPress={() => setOwn(true)}>
             <Text style={styles.choiceBig}>Own program</Text>
-            <Txt v="small">Build every session yourself, day by day</Txt>
+            <Txt v="small">{hybrid ? 'An empty plan: build every run and gym session yourself' : 'Build every session yourself, day by day'}</Txt>
           </Choice>
         </View>
       ),
@@ -730,10 +750,10 @@ export default function OnboardingScreen() {
     },
     {
       title: 'Do you want bike workouts?',
-      subtitle: 'Rides take the place of easy runs: the same aerobic work with less pounding. Your long run and hard sessions stay runs.',
+      subtitle: 'Easy rides go on days you don\'t run: aerobic work with less pounding. If every day you picked is a run day, a ride takes the place of an easy run.',
       ok:
         crossRides === 0 ||
-        (bikeW !== undefined && rideL !== undefined &&
+        (rideL !== undefined &&
           speed !== undefined && speed >= 12 && speed <= 50 && (ftpText.trim() ? ftp !== undefined && ftp >= 60 && ftp <= 600 : true)),
       body: (
         <View style={{ gap: S.sm }}>
@@ -745,17 +765,15 @@ export default function OnboardingScreen() {
             .map((n) => (
               <Choice key={n} selected={crossRides === n} onPress={() => setRides(n)}>
                 <Txt v="h2">Yes, {n === 1 ? 'one ride' : 'two rides'} a week</Txt>
-                <Txt v="small">{n === 1 ? 'One easy run a week becomes a ride' : 'Two easy runs a week become rides'}</Txt>
+                <Txt v="small">{n === 1 ? 'One easy ride a week' : 'Two easy rides a week'}</Txt>
               </Choice>
             ))}
           {maxRides === 0 ? (
-            <Note icon="information-outline">With 2 runs a week both are key sessions, so there is no easy run to swap. Pick 3 or more runs to add rides.</Note>
+            <Note icon="information-outline">Every day you picked is a run day, and with 2 runs both are key sessions. Add a day you are available to make room for a ride.</Note>
           ) : null}
           {crossRides > 0 ? (
             <Card pad={false} style={{ marginTop: S.md }}>
               <SportHead icon="bike" label="Bike" />
-              <KmField label="Kilometres per week" hint="What you ride now. 0 if you don't." value={bikeWeekly} onChange={setBikeWeekly} placeholder="40" />
-              <View style={styles.timeBorder} />
               <KmField label="Longest ride" hint="In the last 90 days. 0 if none." value={longestRide} onChange={setLongestRide} placeholder="30" />
               <View style={styles.timeBorder} />
               <KmField label="Usual ride speed" hint="Average on easy rides" value={speedText} onChange={setSpeedText} placeholder="25" unit="km/h" />
@@ -765,10 +783,10 @@ export default function OnboardingScreen() {
           ) : null}
           {crossRides > 0 ? (
             <Txt v="small" style={{ marginTop: S.sm }}>
-              Each ride lasts about a quarter longer than the easy run it replaces{ftp ? `, at ${Math.round((ftp * 0.68) / 5) * 5} W` : ', at an easy, chatty effort'}.
-              {rideL !== undefined && bikeW !== undefined
-                ? ` Rides build from what you ride now and grow at most 10 % every two weeks, so they start at up to ${formatKm(
-                    Math.floor(Math.min(growthCap(rideL, 10, today, today, RIDE_SWIM_PERIOD_DAYS), growthCap(bikeW, 10 * crossRides, today, today, RIDE_SWIM_PERIOD_DAYS) / crossRides)),
+              Each ride lasts about twice as long as an easy run ({RIDE_MIN_MIN} min to {RIDE_MAX_MIN / 60} h){ftp ? `, at ${Math.round((ftp * 0.68) / 5) * 5} W` : ', at an easy, chatty effort'}.
+              {rideL !== undefined
+                ? ` Rides grow at most 10 % every two weeks from your longest ride, so they start at up to ${formatKm(
+                    Math.floor(growthCap(rideL, RIDE_FLOOR_KM, today, today, RIDE_SWIM_PERIOD_DAYS)),
                   )}.`
                 : ''}
             </Txt>
@@ -1122,6 +1140,12 @@ function andList(items: string[]): string {
   return items.length <= 2 ? items.join(' & ') : `${items.slice(0, -1).join(', ')} & ${items[items.length - 1]}`;
 }
 
+/** Where a running plan's easy rides go: on days without a run, or in place of easy runs when there are too few. */
+function rideDays(profile: UserProfile, rides: number): string {
+  const free = profile.availableDays.length - profile.runsPerWeek;
+  return free >= rides ? 'on days without a run' : free > 0 ? 'on your free day and in place of an easy run' : 'in place of easy runs';
+}
+
 function Summary({ profile }: { profile: UserProfile }) {
   const errors = validateProfile(profile);
   const plan = useMemo(() => (errors.length ? undefined : generatePlan(profile)), [profile, errors.length]);
@@ -1130,7 +1154,12 @@ function Summary({ profile }: { profile: UserProfile }) {
       <Card>
         <Txt v="h2">An empty calendar, ready for you</Txt>
         <Txt v="bodyReg" style={{ marginTop: S.sm }}>
-          Tap + Add on any day in the Plan tab (or Add session in the Calendar), pick {profile.program === 'tri' ? 'swim, bike or run' : profile.own.bike ? 'run or bike' : 'a run type'}, and adjust the ready-made session.
+          Tap + Add on any day in the Plan tab (or Add session in the Calendar), pick {profile.program === 'tri'
+            ? 'swim, bike or run'
+            : profile.program === 'hybrid'
+              ? profile.own.bike ? 'run, bike or gym' : 'run or gym'
+              : profile.own.bike ? 'run or bike' : 'a run type'}
+          , and adjust the ready-made session.{profile.program === 'hybrid' ? ' Gym sessions start from Strength, Hyrox or CrossFit templates.' : ''}
         </Txt>
       </Card>
     );
@@ -1166,9 +1195,7 @@ function Summary({ profile }: { profile: UserProfile }) {
       'Runs per week',
       `${profile.runsPerWeek}${profile.doubleDays.length ? `, doubles on ${andList(profile.doubleDays.map((d) => WEEKDAY_SHORT[d]))}` : ''}`,
     ],
-    ...(profile.crossRides
-      ? [['Rides per week', `${profile.crossRides.perWeek}, in place of easy runs`] as [string, string]]
-      : []),
+    ...(profile.crossRides ? [['Rides per week', `${profile.crossRides.perWeek}, easy, ${rideDays(profile, profile.crossRides.perWeek)}`] as [string, string]] : []),
   ];
   return (
     <View style={{ gap: S.md }}>
@@ -1214,6 +1241,11 @@ function Summary({ profile }: { profile: UserProfile }) {
           </View>
         ))}
       </Card>
+      {profile.program === 'hybrid' ? (
+        <Note icon="information-outline">
+          Add your gym, Hyrox and CrossFit sessions with Add session in the Plan tab. On a run day the session becomes that day’s second session. Use Repeat weekly to fill the plan. The easy runs in the days after a session get shorter to make room for its cardio load.
+        </Note>
+      ) : null}
     </View>
   );
 }

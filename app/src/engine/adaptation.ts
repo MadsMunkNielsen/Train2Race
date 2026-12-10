@@ -129,6 +129,8 @@ export function computeSuggestions(input: AdaptationInput): Suggestion[] {
         w.date >= trackingSince &&
         w.date > since &&
         w.type !== 'race' &&
+        // Gym sessions never come from the watch: an unticked one says nothing about running load.
+        w.type !== 'gym' &&
         !matches.has(w.id) &&
         !input.done?.[w.id],
     );

@@ -4,8 +4,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import type { ComponentProps, ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
-import type { WorkoutStatus, WorkoutType } from '@/engine';
-import { C, F, GRAD, HERO_GRAD, R, S, TS, TYPE_ICON, themed } from '@/theme';
+import type { Sport, WorkoutStatus, WorkoutType } from '@/engine';
+import { C, EXTRA_GRAD, F, GRAD, HERO_GRAD, R, S, SPORT_ICON, TS, TYPE_ICON, themed } from '@/theme';
 
 export type IconName = ComponentProps<typeof MaterialCommunityIcons>['name'];
 export const Icon = MaterialCommunityIcons;
@@ -114,6 +114,15 @@ export function TypeBadge({ type, size = 40 }: { type: WorkoutType; size?: numbe
       style={{ width: size, height: size, borderRadius: size * 0.32, alignItems: 'center', justifyContent: 'center' }}
     >
       <Icon name={TYPE_ICON[type]} size={size * 0.56} color="#fff" />
+    </Grad>
+  );
+}
+
+/** An activity that was not part of the plan: grey, with its sport's icon. */
+export function ActivityBadge({ sport = 'run', size = 40 }: { sport?: Sport; size?: number }) {
+  return (
+    <Grad colors={EXTRA_GRAD} style={{ width: size, height: size, borderRadius: size * 0.32, alignItems: 'center', justifyContent: 'center' }}>
+      <Icon name={SPORT_ICON[sport]} size={size * 0.56} color="#fff" />
     </Grad>
   );
 }

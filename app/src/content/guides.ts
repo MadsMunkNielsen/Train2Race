@@ -19,7 +19,8 @@ export const GUIDE_ORDER: WorkoutType[] = ['easy', 'long', 'recovery', 'tempo', 
 /** Ironman plans: the three sports and the brick first. */
 export const TRI_GUIDE_ORDER: WorkoutType[] = ['swim', 'bike', 'brick', 'easy', 'long', 'tempo', 'intervals', 'recovery', 'race'];
 
-export const GUIDES: Record<WorkoutType, Guide> = {
+/** Gym sessions are the athlete's own: no guide. */
+const RAW_GUIDES: Partial<Record<WorkoutType, Guide>> = {
   easy: {
     type: 'easy',
     summary: 'Relaxed running that builds your aerobic base.',
@@ -253,6 +254,17 @@ export const GUIDES: Record<WorkoutType, Guide> = {
   },
 };
 
+// Numbers stay on one line with their unit and sets ("2 × 3 km" never breaks inside).
+const keepUnits = (v: unknown): unknown =>
+  typeof v === 'string'
+    ? v.replace(/(\d) (km|m|s|min|h|W|kg|bpm)\b/g, '$1\u00a0$2').replace(/(\d) × (\d)/g, '$1\u00a0×\u00a0$2')
+    : Array.isArray(v)
+      ? v.map(keepUnits)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, keepUnits(x)]))
+        : v;
+export const GUIDES = keepUnits(RAW_GUIDES) as typeof RAW_GUIDES;
+
 /** One-line cue for a step in the walkthrough. */
 export function stepCue(zone: Zone, role: StepRole): string {
   if (role === 'warmup') return 'Ease in and loosen up.';
@@ -285,6 +297,7 @@ export function stepCue(zone: Zone, role: StepRole): string {
     sRace: 'Race pace: smooth and sustainable.',
     sDrill: 'Focus on technique, not speed.',
     rest: 'Rest at the wall until the timer ends.',
+    gym: 'Good form first, then the load.',
   };
   return cues[zone];
 }

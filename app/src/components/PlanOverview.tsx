@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { ScrollViewInstance } from 'react-native';
-import { addDays, formatDayMonth, sportKm } from '@/engine';
+import { addDays, formatDayMonth, isRunSession, sportKm } from '@/engine';
 import type { PlannedWorkout, Sport, TrainingPlan, WorkoutStatus, WorkoutType } from '@/engine';
 import { C, F, GRAD, PHASE_LABEL, R, S, STACK_ORDER, themed } from '@/theme';
 import { Card, Grad, Icon, Txt } from './ui';
@@ -85,9 +85,9 @@ export function PlanOverview({
     counted.reduce(
       (acc, w) => {
         const k = pick(w);
-        return { swim: acc.swim + k.swim, bike: acc.bike + k.bike, run: acc.run + k.run };
+        return { swim: acc.swim + k.swim, bike: acc.bike + k.bike, run: acc.run + k.run, gym: acc.gym + k.gym };
       },
-      { swim: 0, bike: 0, run: 0 } as Record<Sport, number>,
+      { swim: 0, bike: 0, run: 0, gym: 0 } as Record<Sport, number>,
     );
   const plannedSport = tri ? perSport(sportKm) : undefined;
   const doneSport = tri && doneSportKmOf ? perSport(doneSportKmOf) : undefined;
@@ -211,7 +211,8 @@ export function PlanOverview({
                 <View>
                   <Txt v="bodyReg">Training time</Txt>
                   <Text style={[styles.total, styles.totalTri]}>
-                    {hoursText(doneKm, !!focus)} / {hoursText(totalKm, !!focus)}h
+                    {hoursText(doneKm, !!focus)} / {hoursText(totalKm, !!focus)}
+                    <Text style={styles.totalUnit}> h</Text>
                   </Text>
                 </View>
                 {narrow ? null : sports}
@@ -232,11 +233,12 @@ export function PlanOverview({
             <Txt v="bodyReg">Distance</Txt>
             <Text style={styles.total}>
               {Math.round(doneKm)} / {Math.round(totalKm)}
-              {unit}
+              <Text style={styles.totalUnit}> {unit}</Text>
             </Text>
           </View>
           <View style={{ alignItems: 'flex-end' }}>
-            <Txt v="bodyReg">Runs</Txt>
+            {/* Hybrid plans and plans with rides count gym sessions and rides too. */}
+            <Txt v="bodyReg">{counted.every(isRunSession) ? 'Runs' : 'Sessions'}</Txt>
             <Text style={styles.total}>
               {doneRuns} / {counted.length}
             </Text>
@@ -278,4 +280,5 @@ const styles = themed(() => StyleSheet.create({
   axisText: { fontFamily: F.medium, fontSize: 14, color: C.ink2 },
   totals: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: S.xl },
   total: { fontFamily: F.display, fontSize: 30, color: C.ink, marginTop: 2 },
+  totalUnit: { fontFamily: F.semibold, fontSize: 16, color: C.ink2 },
 }));

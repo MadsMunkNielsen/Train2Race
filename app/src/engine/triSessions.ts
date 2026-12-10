@@ -9,9 +9,8 @@ import type {
   TriDistance,
   WorkoutBlock,
   WorkoutStep,
-  Zone,
 } from './types';
-import { kmDur, mDur, roundHalf } from './workouts';
+import { flattenBlocks, kmDur, mDur, roundHalf } from './workouts';
 import type { BuiltSession } from './workouts';
 
 // Swim, bike and brick sessions for Ironman plans.
@@ -305,7 +304,7 @@ function runOffBike(ctx: TriCtx, km: number, label = 'Run off the bike'): Workou
 /** Brick: a ride straight into a run at race pace. */
 export function brickSession(ctx: TriCtx, ride: BuiltSession, runKm: number): BuiltSession {
   const k = Math.max(2, roundHalf(Math.min(runKm, ctx.maxRunKm)));
-  const rideKm = ride.blocks.reduce((a, b) => a + (b.kind === 'step' && b.duration.kind === 'distance' ? b.duration.meters : 0), 0) / 1000;
+  const rideKm = flattenBlocks(ride.blocks).reduce((a, s) => a + (s.duration.kind === 'distance' ? s.duration.meters : 0), 0) / 1000;
   return {
     type: 'brick',
     title: `${nb(formatKm(rideKm))} ride + ${nb(formatKm(k))} run`,
@@ -400,4 +399,4 @@ export function indoorVersion(blocks: WorkoutBlock[]): WorkoutBlock[] {
 
 export const hasBike = (blocks: WorkoutBlock[]) => blocks.some((b) => (b.kind === 'step' ? b.sport === 'bike' : b.steps.some((s) => s.sport === 'bike')));
 
-export type { BikeZone, SwimZone, Zone };
+export type { BikeZone, SwimZone };

@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.2",
+    "@garmin/fitsdk": "^21.223.0",
     "@neon/config": "^1.14.18",
     "@neon/env": "^2.1.21",
     "express": "^5.3.0",

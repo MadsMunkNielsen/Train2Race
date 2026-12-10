@@ -27,7 +27,7 @@ export function hasRun(blocks: WorkoutBlock[]): boolean {
 
 /** Planned km per sport (time-only steps, like walking rests, don't count). */
 export function sportKm(w: Pick<PlannedWorkout, 'blocks'>): Record<Sport, number> {
-  const out: Record<Sport, number> = { run: 0, bike: 0, swim: 0 };
+  const out: Record<Sport, number> = { run: 0, bike: 0, swim: 0, gym: 0 };
   for (const b of w.blocks) {
     const steps = b.kind === 'step' ? [b] : b.steps;
     const n = b.kind === 'step' ? 1 : b.count;

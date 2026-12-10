@@ -14,6 +14,10 @@ export interface AppUser {
   appleSub?: string;
   email?: string;
   name?: string;
+  /** Set for coach accounts: athletes enter it to make this account their coach. */
+  username?: string;
+  /** The athlete's coach, if they named one. */
+  coachId?: string;
   createdAt: string;
 }
 
@@ -107,7 +111,15 @@ export class Store {
   // Users and sessions
 
   private user(r: any): AppUser {
-    return { id: r.id, appleSub: r.apple_sub ?? undefined, email: r.email ?? undefined, name: r.name ?? undefined, createdAt: iso(r.created_at) };
+    return {
+      id: r.id,
+      appleSub: r.apple_sub ?? undefined,
+      email: r.email ?? undefined,
+      name: r.name ?? undefined,
+      username: r.username ?? undefined,
+      coachId: r.coach_id ?? undefined,
+      createdAt: iso(r.created_at),
+    };
   }
 
   async createUser(u: { appleSub?: string; email?: string; name?: string } = {}, q: Queryable = this.sql): Promise<AppUser> {
@@ -149,6 +161,83 @@ export class Store {
     return this.sealer.open(rows[0]?.apple_refresh);
   }
 
+  /** The password account for an email, with its password hash. */
+  async findLogin(email: string): Promise<{ user: AppUser; passwordHash: string } | undefined> {
+    const { rows } = await this.sql.query('SELECT * FROM users WHERE lower(email) = lower($1) AND password_hash IS NOT NULL', [email]);
+    return rows[0] ? { user: this.user(rows[0]), passwordHash: rows[0].password_hash } : undefined;
+  }
+
+  /** Makes a user a password account with this email (signing up, or upgrading a device account); with a username, a coach account. */
+  async setLogin(userId: string, email: string, passwordHash: string, username?: string) {
+    await this.sql.query('UPDATE users SET email = $2, password_hash = $3, username = COALESCE($4, username) WHERE id = $1', [
+      userId,
+      email,
+      passwordHash,
+      username ?? null,
+    ]);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Coaches and their athletes
+
+  async findCoach(username: string): Promise<AppUser | undefined> {
+    const { rows } = await this.sql.query('SELECT * FROM users WHERE lower(username) = lower($1)', [username]);
+    return rows[0] ? this.user(rows[0]) : undefined;
+  }
+
+  async setCoach(userId: string, coachId: string | null) {
+    await this.sql.query('UPDATE users SET coach_id = $2 WHERE id = $1', [userId, coachId]);
+  }
+
+  /** The athletes who named this coach, by name or email. */
+  async listAthletes(coachId: string): Promise<AppUser[]> {
+    const { rows } = await this.sql.query("SELECT * FROM users WHERE coach_id = $1 ORDER BY lower(coalesce(name, email, ''))", [coachId]);
+    return rows.map((r) => this.user(r));
+  }
+
+  async hasLogin(userId: string): Promise<boolean> {
+    return !!(await this.getPasswordHash(userId));
+  }
+
+  async getPasswordHash(userId: string): Promise<string | undefined> {
+    const { rows } = await this.sql.query('SELECT password_hash FROM users WHERE id = $1', [userId]);
+    return rows[0]?.password_hash ?? undefined;
+  }
+
+  // ---------------------------------------------------------------------------
+  // The app's saved plan and progress (one JSON document per user)
+
+  async getState(userId: string): Promise<{ data: unknown; updatedAt: string } | undefined> {
+    const { rows } = await this.sql.query('SELECT data, updated_at FROM user_state WHERE user_id = $1', [userId]);
+    return rows[0] ? { data: rows[0].data, updatedAt: iso(rows[0].updated_at) } : undefined;
+  }
+
+  /**
+   * Saves the state. With base (the updatedAt the writer last saw, null when it saw none) it saves
+   * only if nobody saved since, and otherwise returns what is stored. planOnly (a coach) changes
+   * only planInput and keeps the rest of the athlete's state.
+   */
+  async putState(
+    userId: string,
+    data: Record<string, unknown>,
+    opts: { base?: string | null; planOnly?: boolean } = {},
+  ): Promise<{ updatedAt: string } | { conflict: { data: unknown; updatedAt: string | null } }> {
+    return this.sql.tx(async (q) => {
+      const { rows } = await q.query('SELECT data, updated_at FROM user_state WHERE user_id = $1 FOR UPDATE', [userId]);
+      const current = { data: rows[0]?.data ?? null, updatedAt: rows[0] ? iso(rows[0].updated_at) : null };
+      if (opts.base !== undefined && opts.base !== current.updatedAt) return { conflict: current };
+      const next = opts.planOnly ? { ...(current.data ?? {}), planInput: data.planInput } : data;
+      // updatedAt is compared to the millisecond, so every save moves it on by at least one.
+      const saved = await q.query(
+        `INSERT INTO user_state (user_id, data, updated_at) VALUES ($1, $2::jsonb, now())
+         ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data,
+           updated_at = GREATEST(now(), user_state.updated_at + interval '1 millisecond') RETURNING updated_at`,
+        [userId, JSON.stringify(next)],
+      );
+      return { updatedAt: iso(saved.rows[0].updated_at) };
+    });
+  }
+
   /** Starts a session and returns its bearer token. Only a hash of the token is stored. */
   async createSession(userId: string, q: Queryable = this.sql): Promise<string> {
     const token = randomBytes(32).toString('hex');
@@ -172,6 +261,11 @@ export class Store {
 
   async deleteSession(token: string) {
     await this.sql.query('DELETE FROM sessions WHERE token_hash = $1', [sha256(token)]);
+  }
+
+  /** Signs a user out everywhere but this session (after a password change). */
+  async deleteOtherSessions(userId: string, keepToken: string) {
+    await this.sql.query('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [userId, sha256(keepToken)]);
   }
 
   /** Deletes a user with everything stored for them: sessions, links, workout ids and activities. */
@@ -397,9 +491,9 @@ export class Store {
   // ---------------------------------------------------------------------------
   // Activities received from the watch platforms
 
-  async hasActivity(bucket: string, id: string): Promise<boolean> {
-    const { rows } = await this.sql.query('SELECT 1 FROM activities WHERE bucket = $1 AND id = $2', [bucket, id]);
-    return rows.length > 0;
+  async getActivity(bucket: string, id: string): Promise<CompletedActivity | undefined> {
+    const { rows } = await this.sql.query('SELECT data FROM activities WHERE bucket = $1 AND id = $2', [bucket, id]);
+    return rows[0]?.data;
   }
 
   /**

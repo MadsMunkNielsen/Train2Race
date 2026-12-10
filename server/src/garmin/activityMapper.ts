@@ -26,6 +26,7 @@ export interface GarminSample {
   startTimeInSeconds: number;
   totalDistanceInMeters?: number;
   heartRate?: number;
+  powerInWatts?: number;
   timerDurationInSeconds?: number;
   elevationInMeters?: number;
   latitudeInDegree?: number;
@@ -85,20 +86,34 @@ export function fromSummary(s: GarminActivitySummary): CompletedActivity {
   };
 }
 
-/** Distance, timer time, heart rate and elevation, thinned to at most ~300 points for the run's charts and splits. */
+/**
+ * Distance, timer time, heart rate and elevation (and power, when a power meter recorded it), thinned to
+ * at most ~300 points for the session's charts and splits. Power is averaged over each kept point's stretch,
+ * since single seconds of power jump around.
+ */
 export function seriesFromSamples(samples: GarminSample[]): CompletedActivity['series'] {
   const pts = [...samples].sort((a, b) => a.startTimeInSeconds - b.startTimeInSeconds).filter((p) => p.totalDistanceInMeters !== undefined);
   if (pts.length < 2) return undefined;
   const t0 = pts[0].startTimeInSeconds;
   const every = Math.ceil(pts.length / 300);
-  return pts
-    .filter((_, i) => i % every === 0 || i === pts.length - 1)
-    .map((p) => [
-      Math.round(p.totalDistanceInMeters!),
-      Math.round(p.timerDurationInSeconds ?? p.startTimeInSeconds - t0),
-      p.heartRate ?? null,
-      p.elevationInMeters !== undefined ? Math.round(p.elevationInMeters * 10) / 10 : null,
-    ]);
+  const power = pts.some((p) => p.powerInWatts !== undefined);
+  const avgPower = (i: number) => {
+    const ws = pts.slice(Math.max(0, i - every + 1), i + 1).flatMap((p) => (p.powerInWatts === undefined ? [] : [p.powerInWatts]));
+    return ws.length ? Math.round(ws.reduce((a, b) => a + b, 0) / ws.length) : null;
+  };
+  return pts.flatMap((p, i) =>
+    i % every === 0 || i === pts.length - 1
+      ? [
+          [
+            Math.round(p.totalDistanceInMeters!),
+            Math.round(p.timerDurationInSeconds ?? p.startTimeInSeconds - t0),
+            p.heartRate ?? null,
+            p.elevationInMeters !== undefined ? Math.round(p.elevationInMeters * 10) / 10 : null,
+            ...(power ? [avgPower(i)] : []),
+          ] as NonNullable<CompletedActivity['series']>[number],
+        ]
+      : [],
+  );
 }
 
 /** Garmin may send "forerunner965"; show "Forerunner 965". Names with spaces are kept as they are. */
@@ -152,13 +167,17 @@ export function lapsFromDetails(d: GarminActivityDetails): ActivityLap[] | undef
       a.timerDurationInSeconds !== undefined && b.timerDurationInSeconds !== undefined
         ? b.timerDurationInSeconds - a.timerDurationInSeconds
         : t1 - t0;
-    const hrs = samples
-      .filter((s) => s.startTimeInSeconds >= t0 && s.startTimeInSeconds < t1 && s.heartRate)
-      .map((s) => s.heartRate!);
+    const inLap = samples.filter((s) => s.startTimeInSeconds >= t0 && s.startTimeInSeconds < t1);
+    const avg = (xs: (number | undefined)[]) => {
+      const v = xs.filter((x): x is number => !!x);
+      return v.length ? Math.round(v.reduce((x, y) => x + y, 0) / v.length) : undefined;
+    };
+    const avgPower = avg(inLap.map((s) => s.powerInWatts));
     out.push({
       distanceM: Math.max(0, Math.round(dist)),
       durationS: Math.max(0, Math.round(timer)),
-      avgHr: hrs.length ? Math.round(hrs.reduce((x, y) => x + y, 0) / hrs.length) : undefined,
+      avgHr: avg(inLap.map((s) => s.heartRate)),
+      ...(avgPower && { avgPower }),
     });
   }
   // Drop a trailing stub lap (watch stopped a few seconds after the last step).
