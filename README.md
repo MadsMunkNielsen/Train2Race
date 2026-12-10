@@ -231,7 +231,7 @@ Garmin's official API needs a server for two reasons. The token exchange require
 2. In the developer portal, create an app and note the **client ID/secret**.
    * OAuth redirect URL: `https://YOUR_SERVER/garmin/oauth/callback`
    * Enable **Training API** (workout import) and **Activity API** (activity export).
-   * Push notification URLs (append `?token=YOUR_GARMIN_WEBHOOK_TOKEN` if you set one):
+   * Push notification URLs, set in the Endpoint Configuration tool (https://apis.garmin.com/tools/endpoints, sign in with the client ID/secret), each on **Push**. With a `GARMIN_WEBHOOK_TOKEN`, put it in the path as `/garmin/webhooks/YOUR_TOKEN/activities`: the tool drops `?token=` when saving.
      * Activities → `/garmin/webhooks/activities`
      * Activity Details → `/garmin/webhooks/activity-details`
      * Deregistrations → `/garmin/webhooks/deregistrations`

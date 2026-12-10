@@ -654,11 +654,14 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
       };
       const api = new GarminApi(cfg, store, fetchFn, provisional, now);
       const garminUserId = await api.userId();
-      const permissions = await api.permissions().catch(() => []);
+      const permissions = await api.permissions().catch((): string[] => []);
       const link = { ...provisional, garminUserId, permissions };
       await store.putLink(link);
       // After the link is stored, so the webhooks find the user when the old activities arrive.
-      await new GarminApi(cfg, store, fetchFn, link, now).backfill().catch((e) => log(`Garmin backfill failed: ${(e as Error).message}`));
+      // Only with Garmin's historical-data access (not part of the Starter tier): without it every request is a 412.
+      if (permissions.includes('HISTORICAL_DATA_EXPORT')) {
+        await new GarminApi(cfg, store, fetchFn, link, now).backfill().catch((e) => log(`Garmin backfill failed: ${(e as Error).message}`));
+      }
       back({ status: 'connected' });
     } catch (e) {
       log(`Garmin OAuth callback failed: ${(e as Error).message}`);
@@ -669,8 +672,11 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   // ---------------------------------------------------------------------------
   // Garmin push webhooks (configure these URLs in the Garmin developer portal)
 
+  // Garmin's endpoint tool drops query strings when it saves a URL, so the token can also be a path segment:
+  // /garmin/webhooks/<token>/activities. ?token=… still works.
+  const hook = (name: string) => [`/garmin/webhooks/${name}`, `/garmin/webhooks/:token/${name}`];
   const webhookGuard = (req: Request, res: Response, next: NextFunction) => {
-    if (cfg.garmin.webhookToken && req.query.token !== cfg.garmin.webhookToken) {
+    if (cfg.garmin.webhookToken && (req.params.token ?? req.query.token) !== cfg.garmin.webhookToken) {
       res.status(403).end();
       return;
     }
@@ -679,6 +685,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
 
   // Always answer 200 quickly so Garmin does not retry; bad records are logged.
   const handle = (fn: (body: any) => Promise<void>) => async (req: Request, res: Response) => {
+    log(`Garmin webhook ${req.path}: ${JSON.stringify(req.body ?? {}).slice(0, 300)}`);
     try {
       await fn(req.body ?? {});
     } catch (e) {
@@ -688,7 +695,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   };
 
   app.post(
-    '/garmin/webhooks/activities',
+    hook('activities'),
     webhookGuard,
     handle(async (body: { activities?: GarminActivitySummary[] }) => {
       for (const a of body.activities ?? []) {
@@ -699,7 +706,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   );
 
   app.post(
-    '/garmin/webhooks/activity-details',
+    hook('activity-details'),
     webhookGuard,
     handle(async (body: { activityDetails?: GarminActivityDetails[] }) => {
       for (const d of body.activityDetails ?? []) {
@@ -710,7 +717,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   );
 
   app.post(
-    '/garmin/webhooks/deregistrations',
+    hook('deregistrations'),
     webhookGuard,
     handle(async (body: { deregistrations?: { userId: string }[] }) => {
       for (const d of body.deregistrations ?? []) {
@@ -724,7 +731,7 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
   );
 
   app.post(
-    '/garmin/webhooks/permissions',
+    hook('permissions'),
     webhookGuard,
     handle(async (body: { userPermissionsChange?: { userId: string; permissions: string[] }[] }) => {
       for (const p of body.userPermissionsChange ?? []) {

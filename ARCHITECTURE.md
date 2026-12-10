@@ -240,7 +240,7 @@ Server routes are `/v1/watch/{garmin|coros}/status|connect`, `DELETE /v1/watch/{
 
 ### Garmin
 - Garmin Connect Developer Program, Starter tier: Training API + Activity API, OAuth2 PKCE with the token exchange on the server, and webhooks for activities.
-- Pushes only carry uploads made after connecting, so the OAuth callback asks for a backfill (`/wellness-api/rest/backfill/activities` and `activityDetails`, the last 30 days, the most one request allows). Garmin delivers it through the same webhooks a little later; a 409 (window already requested) is ignored. The webhooks must be set to **Push**, not Ping, in the developer portal.
+- Pushes only carry uploads made after connecting. With Garmin's historical-data access (`HISTORICAL_DATA_EXPORT`, not in the Starter tier: Garmin answers 412) the OAuth callback asks for a backfill (`/wellness-api/rest/backfill/activities` and `activityDetails`, the last 30 days, the most one request allows), delivered through the same webhooks; a 409 (window already requested) is ignored. On Starter, runs from before connecting never arrive. Every webhook call is logged (path and the first 300 characters). The webhooks must be set to **Push**, not Ping, in Garmin's Endpoint Configuration tool; the token goes in the path (`/garmin/webhooks/<token>/activities`) because the tool drops query strings (`?token=` still works).
 - PACE targets are in m/s (±5 s/km); POWER targets in watts (±3 %); HEART_RATE targets in bpm. Walking rests, rests at the wall and transitions are REST steps with a TIME duration.
 - Workout sport RUNNING, CYCLING, LAP_SWIMMING (pool 25 m) or MULTI_SPORT with one segment per sport.
 - **Not yet checked against the live API.**
