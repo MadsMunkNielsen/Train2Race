@@ -86,7 +86,7 @@ export class GarminApi {
   }
 
   async deleteWorkout(workoutId: string): Promise<void> {
-    await this.ignore404(() => this.request('DELETE', GARMIN_PATHS.workout(workoutId)));
+    await this.ignore(() => this.request('DELETE', GARMIN_PATHS.workout(workoutId)), 404);
   }
 
   async scheduleWorkout(workoutId: string, date: string): Promise<string> {
@@ -100,14 +100,27 @@ export class GarminApi {
   }
 
   async deleteSchedule(scheduleId: string): Promise<void> {
-    await this.ignore404(() => this.request('DELETE', GARMIN_PATHS.scheduleItem(scheduleId)));
+    await this.ignore(() => this.request('DELETE', GARMIN_PATHS.scheduleItem(scheduleId)), 404);
   }
 
-  private async ignore404(fn: () => Promise<unknown>) {
+  /**
+   * Pushes only carry uploads made after the user connected. This asks Garmin to send the last
+   * `days` of activities (summaries and details) to the webhooks as well. 30 days is the most one
+   * request may cover. A 409 means that window was already asked for.
+   */
+  async backfill(days = 30): Promise<void> {
+    const end = Math.floor(this.now() / 1000);
+    const q = `?summaryStartTimeInSeconds=${end - days * 86400}&summaryEndTimeInSeconds=${end}`;
+    for (const kind of ['activities', 'activityDetails'] as const) {
+      await this.ignore(() => this.request('GET', GARMIN_PATHS.backfill(kind) + q), 409);
+    }
+  }
+
+  private async ignore(fn: () => Promise<unknown>, status: number) {
     try {
       await fn();
     } catch (e) {
-      if (e instanceof GarminApiError && e.status === 404) return;
+      if (e instanceof GarminApiError && e.status === status) return;
       throw e;
     }
   }

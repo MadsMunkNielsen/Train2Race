@@ -210,6 +210,7 @@ const fakeGarmin: typeof fetch = async (input, init) => {
   if (url.endsWith('/wellness-api/rest/user/id')) return json(200, { userId: 'garmin-user-1' });
   if (url.endsWith('/wellness-api/rest/user/permissions')) return json(200, ['ACTIVITY_EXPORT', 'WORKOUT_IMPORT']);
   if (url.endsWith('/wellness-api/rest/user/registration') && method === 'DELETE') return new Response(null, { status: 204 });
+  if (url.includes('/wellness-api/rest/backfill/')) return new Response(null, { status: 202 });
   if (url.endsWith('/workoutportal/workout/v2') && method === 'POST') return json(200, { workoutId: nextWorkoutId++ });
   if (url.endsWith('/training-api/schedule') && method === 'POST') return json(200, 5000 + nextWorkoutId);
   if (method === 'DELETE') return new Response(null, { status: 204 });
@@ -275,9 +276,17 @@ describe('server with a fake Garmin', () => {
     expect(u.searchParams.get('redirect_uri')).toBe('https://train2race.example.com/garmin/oauth/callback');
     lastChallenge = u.searchParams.get('code_challenge')!;
 
+    calls.length = 0;
     const cb = await fetch(`${base}/garmin/oauth/callback?code=the-code&state=${u.searchParams.get('state')}`, { redirect: 'manual' });
     expect(cb.status).toBe(302);
     expect(cb.headers.get('location')).toBe('runplan://garmin-connected?status=connected');
+    // Runs recorded before connecting are asked for: Garmin pushes the last 30 days to the webhooks.
+    const end = clock / 1000;
+    const window = `summaryStartTimeInSeconds=${end - 30 * 86400}&summaryEndTimeInSeconds=${end}`;
+    expect(calls.filter((c) => c.url.includes('/backfill/')).map((c) => `${c.method} ${c.url.split('/rest')[1]}`)).toEqual([
+      `GET /backfill/activities?${window}`,
+      `GET /backfill/activityDetails?${window}`,
+    ]);
 
     const status = (await (await api('/v1/watch/garmin/status')).json()) as { connected: boolean; permissions: string[] };
     expect(status).toEqual({ connected: true, permissions: ['ACTIVITY_EXPORT', 'WORKOUT_IMPORT'] });

@@ -655,7 +655,10 @@ export function createApp({ cfg, store, fetchFn = fetch, now = Date.now, log = c
       const api = new GarminApi(cfg, store, fetchFn, provisional, now);
       const garminUserId = await api.userId();
       const permissions = await api.permissions().catch(() => []);
-      await store.putLink({ ...provisional, garminUserId, permissions });
+      const link = { ...provisional, garminUserId, permissions };
+      await store.putLink(link);
+      // After the link is stored, so the webhooks find the user when the old activities arrive.
+      await new GarminApi(cfg, store, fetchFn, link, now).backfill().catch((e) => log(`Garmin backfill failed: ${(e as Error).message}`));
       back({ status: 'connected' });
     } catch (e) {
       log(`Garmin OAuth callback failed: ${(e as Error).message}`);

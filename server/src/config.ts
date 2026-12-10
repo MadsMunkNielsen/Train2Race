@@ -58,6 +58,7 @@ export const GARMIN_PATHS = {
   userId: '/wellness-api/rest/user/id',
   permissions: '/wellness-api/rest/user/permissions',
   registration: '/wellness-api/rest/user/registration',
+  backfill: (kind: 'activities' | 'activityDetails') => `/wellness-api/rest/backfill/${kind}`,
   workoutCreate: process.env.GARMIN_WORKOUT_CREATE_PATH ?? '/workoutportal/workout/v2',
   workout: (id: string | number) => `${process.env.GARMIN_WORKOUT_PATH ?? '/training-api/workout/v2'}/${id}`,
   schedule: process.env.GARMIN_SCHEDULE_PATH ?? '/training-api/schedule',
