@@ -1,7 +1,8 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import type { ReactNode } from 'react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import type { TextInputProps } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DaySheet, Sheet } from '@/components/Sheet';
 import { Button, Card, Icon, Segmented, TypeBadge, Txt, tick } from '@/components/ui';
@@ -504,11 +505,11 @@ function StepCard({
           onMinus={() => onChange({ ...step, duration: bump(d, sport, -1) })}
           onPlus={() => onChange({ ...step, duration: bump(d, sport, 1) })}
         >
-          <TextInput
+          <CommitInput
             key={durationValue(d, sport)}
             defaultValue={durationValue(d, sport)}
-            onEndEditing={(e) => {
-              const next = parseDurationText(e.nativeEvent.text, d.kind, sport);
+            onCommit={(text) => {
+              const next = parseDurationText(text, d.kind, sport);
               if (next) onChange({ ...step, duration: next });
             }}
             keyboardType="numbers-and-punctuation"
@@ -551,13 +552,13 @@ function StepCard({
           </ScrollView>
           <View style={styles.ownRow}>
             <Txt v="small">Own target</Txt>
-            <TextInput
+            <CommitInput
               key={String(value)}
               defaultValue={value === undefined ? '' : sport === 'bike' ? String(value) : formatPace(value)}
               placeholder={sport === 'bike' ? '200' : sport === 'swim' ? '1:50' : '4:30'}
               placeholderTextColor={C.faint}
-              onEndEditing={(e) => {
-                const txt = e.nativeEvent.text.trim();
+              onCommit={(text) => {
+                const txt = text.trim();
                 if (!txt) return;
                 const v = sport === 'bike' ? Math.round(Number(txt.replace(',', '.'))) : sport === 'swim' ? parseSwimPace(txt) : parsePace(txt);
                 if (v && v > 0) setTarget(v);
@@ -630,11 +631,11 @@ function GymStepCard({
       </View>
       <View style={styles.durRow}>
         <Stepper text={undefined} onMinus={() => onChange({ ...step, duration: bump(d, 'gym', -1) })} onPlus={() => onChange({ ...step, duration: bump(d, 'gym', 1) })}>
-          <TextInput
+          <CommitInput
             key={durationValue(d, 'gym')}
             defaultValue={durationValue(d, 'gym')}
-            onEndEditing={(e) => {
-              const next = parseDurationText(e.nativeEvent.text, d.kind, 'gym');
+            onCommit={(text) => {
+              const next = parseDurationText(text, d.kind, 'gym');
               if (next) onChange({ ...step, duration: next });
             }}
             keyboardType="numbers-and-punctuation"
@@ -662,14 +663,14 @@ function GymStepCard({
       {loaded ? (
         <View style={styles.ownRow}>
           <Txt v="small">Weight</Txt>
-          <TextInput
+          <CommitInput
             key={String(step.weightKg)}
             defaultValue={step.weightKg ? String(step.weightKg) : ''}
             placeholder="Optional"
             placeholderTextColor={C.faint}
-            onEndEditing={(e) => {
+            onCommit={(text) => {
               const { weightKg: _w, ...unloaded } = step;
-              const v = Number(e.nativeEvent.text.trim().replace(',', '.'));
+              const v = Number(text.trim().replace(',', '.'));
               onChange(v > 0 && v < 1000 ? { ...unloaded, weightKg: Math.round(v * 10) / 10 } : unloaded);
             }}
             keyboardType="decimal-pad"
@@ -742,6 +743,24 @@ function ExercisePicker({ group: initial, onPick, onClose }: { group: GymGroup; 
         ))}
       </ScrollView>
     </Sheet>
+  );
+}
+
+/**
+ * A typed field that commits when it loses focus. Not `onEndEditing`: the web never fires it.
+ * And a phone's blur event carries no text, so the text is kept as it is typed.
+ */
+function CommitInput({ onCommit, ...props }: TextInputProps & { onCommit: (text: string) => void }) {
+  const typed = useRef<string | undefined>(undefined);
+  return (
+    <TextInput
+      {...props}
+      onChangeText={(x) => (typed.current = x)}
+      onBlur={() => {
+        if (typed.current !== undefined) onCommit(typed.current);
+        typed.current = undefined;
+      }}
+    />
   );
 }
 
